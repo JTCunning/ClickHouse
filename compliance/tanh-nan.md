@@ -1,6 +1,6 @@
 # `tanh(NaN)` returns -1 (1 eval)
 
-**Status:** in PR [#133324](https://github.com/ClickHouse/ClickHouse/pull/133324) (open, found 2026-11-22; see Overlap). Analysed 2026-11-15 at master `6ea176fa3035`, upstream Prometheus `3da2514eff5c`. The cause is in the SQL function `tanh`, not in the PromQL layer.
+**Status:** fixed on master by [#133324](https://github.com/ClickHouse/ClickHouse/pull/133324) (merged 2026-11-27); `trig_functions.test:48` passes in the extended suite at master `9a18814197fd` (2026-11-29). Analysed 2026-11-15 at master `6ea176fa3035`, upstream Prometheus `3da2514eff5c`. The cause is in the SQL function `tanh`, not in the PromQL layer.
 
 ## Failing eval
 
