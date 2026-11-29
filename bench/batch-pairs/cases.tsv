@@ -1,0 +1,6 @@
+H1	rate(m[5m])	3600	15	
+D24_2m	rate(m[5m])	86400	120	
+D24_10m	rate(m[5m])	86400	600	
+D24_10m_ri	rate(m[10m15s])	86400	600	
+M24_10m	rate(m[5m])	86400	600	time_series_prefer_recent_samples_table=0
+S24_2m	sum by (job) (rate(m[5m]))	86400	120	

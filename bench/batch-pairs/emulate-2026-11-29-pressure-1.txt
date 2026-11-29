@@ -1,0 +1,7 @@
+# 2026-11-29 pass 1 (TAG em2): the range-json-timestamps data (gen.sh SERIES=2000 HOURS=24 CHURN=200 HALF=200: 4,402 series of m, g, c, h, scrapes on whole 15 s), 3 shapes, Memory tables ~800 MB, host near its 4 GiB: outlier rounds (5 s CPU, 2.5x page faults)
+   ┌─label───┬─rounds─┬─query_rows_ms─┬─togrid_rows_ms─┬─togrid_series_ms─┬─per_row_cost_ms─┬───d_min─┬──d_max─┬─pct_of_query─┐
+1. │ D24_10m │      8 │         446.8 │          439.9 │              296 │           149.3 │    97.4 │    166 │         33.1 │
+2. │ D24_2m  │      8 │        1380.3 │         1374.8 │           1343.4 │            24.9 │ -3596.3 │ 3918.4 │          1.8 │
+3. │ H1_15s  │      8 │         133.7 │          131.2 │            129.9 │               1 │    -8.8 │    8.8 │          0.8 │
+   └─────────┴────────┴───────────────┴────────────────┴──────────────────┴─────────────────┴─────────┴────────┴──────────────┘
+(CPU = OSCPUVirtualTimeMicroseconds; round 1 discarded; max_threads=1)
