@@ -1,0 +1,12 @@
+D1_24h_2m:rate	ts	sum by (instance) (rate(m[5m]))	86400	120
+D1_24h_2m:irate	ts	sum by (instance) (irate(m[5m]))	86400	120
+D8_24h_10m:increase	ts	sum by (job) (increase(m[1h]))	86400	600
+D8_24h_10m:idelta	ts	sum by (job) (idelta(m[1h]))	86400	600
+G_24h_2m:delta	ts	sum by (job) (delta(g[5m]))	86400	120
+G_24h_2m:idelta	ts	sum by (job) (idelta(g[5m]))	86400	120
+A_1h_15s:rate	ts	rate(m[5m])	3600	15
+A_1h_15s:irate	ts	irate(m[5m])	3600	15
+D1_7d_10m:rate	ts7	sum by (instance) (rate(m[5m]))	604800	600
+D1_7d_10m:irate	ts7	sum by (instance) (irate(m[5m]))	604800	600
+D8_7d_10m:increase	ts7	sum by (job) (increase(m[1h]))	604800	600
+D8_7d_10m:idelta	ts7	sum by (job) (idelta(m[1h]))	604800	600

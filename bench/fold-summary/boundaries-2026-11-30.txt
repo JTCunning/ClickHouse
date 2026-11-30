@@ -1,0 +1,6 @@
+B1a once	[10.5]
+B1b stored twice	[10.5]
+B1c counted twice (fold)	[9.9]
+B2a master (sorted)	[33.33333333333333]
+B2b runs folded then merged	[45]
+B3 disjoint runs (= master)	[33.33333333333333]

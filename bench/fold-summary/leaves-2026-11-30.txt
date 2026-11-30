@@ -1,0 +1,23 @@
+# 2026-11-30T11:09Z leaves.sh TAG=fs1 (the queries of run-2026-11-30.txt; total profiler samples per case: D1_24h_2m rate 407, irate 216; D8_7d_10m increase 221, idelta 139)
+D1_24h_2m:irate	madvise	38
+D1_24h_2m:irate	memcpy_ge64_avx512	21
+D1_24h_2m:irate	memset_gt128_avx512	20
+D1_24h_2m:irate	AggregateFunctionTimeseriesBase<...InstantValue...>	20
+D1_24h_2m:irate	reverseTransposeImpl_x86_64_v4<long, false>	11
+D1_24h_2m:irate	__private_cond_signal	9
+D1_24h_2m:rate	madvise	101
+D1_24h_2m:rate	AggregateFunctionTimeseriesBase<...ExtrapolatedValue...>	37
+D1_24h_2m:rate	memcpy_ge64_avx512	29
+D1_24h_2m:rate	memset_gt128_avx512	25
+D1_24h_2m:rate	__private_cond_signal	19
+D1_24h_2m:rate	absl::inlined_vector_internal::Storage<pair<DateTime64, double>> (sample buffer growth)	15
+D8_7d_10m:idelta	madvise	19
+D8_7d_10m:idelta	CompressionCodecDelta::doDecompressData	13
+D8_7d_10m:idelta	CompressionCodecALP::doDecompressData	13
+D8_7d_10m:idelta	memset_gt128_avx512	13
+D8_7d_10m:idelta	AggregateFunctionTimeseriesBase<...InstantValue...>	11
+D8_7d_10m:increase	madvise	42
+D8_7d_10m:increase	absl::inlined_vector_internal::Storage<pair<DateTime64, double>> (sample buffer growth)	32
+D8_7d_10m:increase	AggregateFunctionTimeseriesBase<...ExtrapolatedValue...>	17
+D8_7d_10m:increase	memset_gt128_avx512	16
+D8_7d_10m:increase	CompressionCodecDelta::doDecompressData	16
