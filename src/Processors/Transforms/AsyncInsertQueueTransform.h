@@ -78,7 +78,8 @@ public:
         StoragePtr table_,
         size_t max_threads_,
         bool no_squash_,
-        bool async_insert_flag_);
+        bool async_insert_flag_,
+        bool allow_multiple_blocks_ = false);
 
     ~AsyncInsertQueueTransform() override;
 
@@ -119,6 +120,7 @@ private:
     size_t max_threads;
     bool no_squash;
     bool async_insert_flag;
+    bool allow_multiple_blocks;
 
     std::unique_ptr<QueryPipeline> fallback_pipeline;
     /// Async, not `PushingPipelineExecutor`: that one is documented as "always executed in single
@@ -128,14 +130,12 @@ private:
     std::unique_ptr<PushingAsyncPipelineExecutor> fallback_executor;
 
     /// All chunks buffered, in arrival order, while eligibility is still open: zero-row chunks (kept
-    /// for the chunk info they may carry, e.g. from `RestoreChunkInfosTransform`) and, once seen, the
-    /// single held candidate itself (`held` points at its slot). Replayed into the fallback pipeline
-    /// if eligibility is lost, discarded otherwise (the queue divert only ever needs `*held`).
+    /// for the chunk info they may carry, e.g. from `RestoreChunkInfosTransform`) and non-empty
+    /// candidate chunks. Replayed into the fallback pipeline if eligibility is lost, discarded otherwise.
     DequeWithMemoryTracking<Chunk> pending;
-    /// Points into `pending`, valid until eligibility is lost or the block is diverted; `pending`'s
-    /// push_back does not invalidate it.
-    Chunk * held = nullptr;
-    /// Cleared by a second non-empty block or an oversized first one; once false, every chunk goes
+    size_t held_chunks = 0;
+    size_t held_estimated_bytes = 0;
+    /// Cleared once the buffered output disqualifies from the queue route; every chunk then goes
     /// straight to the fallback pipeline instead.
     bool queued_eligible = true;
 };

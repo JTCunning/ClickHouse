@@ -1,0 +1,22 @@
+case1_wait1
+3	120
+Ok	Preprocessed
+1
+case1_wait0
+1
+3	180
+case2_coalesce
+2	1
+5	97
+case3_multichunk
+1
+0
+20	20
+case4_ddl_race
+1
+10
+truncate_ok
+drop_ok
+case5_non_mergetree
+0
+3

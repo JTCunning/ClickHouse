@@ -39,6 +39,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Parsers/stripQuerySettings.h>
 #include <Planner/findQueryForParallelReplicas.h>
 #include <Processors/Sinks/EmptySink.h>
@@ -55,9 +56,12 @@
 #include <Storages/StorageValues.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageDistributed.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/logger_useful.h>
 #include <Common/checkStackSize.h>
@@ -75,6 +79,8 @@
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/getEffectiveMaxThreads.h>
 
+#include <algorithm>
+#include <array>
 #include <memory>
 #include <unordered_set>
 
@@ -483,9 +489,76 @@ Block InterpreterInsertQuery::convertSelectToInsertSchema(
     return query_sample_block;
 }
 
+constexpr size_t max_alias_chase_depth = 8;
+
+static bool isTimeSeriesVersionBefore(UInt64 version, UInt64 other_version)
+{
+    return version < other_version;
+}
+
+static bool resolveAsyncInsertSelectDestination(
+    const StoragePtr & table, const ContextPtr & context, bool & allow_multiple_blocks)
+{
+    StoragePtr storage = table;
+    std::array<const IStorage *, max_alias_chase_depth + 1> visited{};
+    size_t visited_count = 0;
+
+    for (size_t depth = 0; depth <= max_alias_chase_depth; ++depth)
+    {
+        if (!storage)
+            return false;
+
+        storage = resolveStorageProxyLoading(storage);
+        if (std::find(visited.begin(), visited.begin() + visited_count, storage.get()) != visited.begin() + visited_count)
+            return false;
+        visited[visited_count++] = storage.get();
+
+        const auto * alias = storage->as<StorageAlias>();
+        if (!alias)
+            break;
+
+        if (depth == max_alias_chase_depth)
+            return false;
+        storage = alias->tryGetTargetTable();
+    }
+
+    if (storage->isMergeTree())
+    {
+        allow_multiple_blocks = false;
+        return true;
+    }
+
+    if (const auto * ts = storage->as<StorageTimeSeries>())
+    {
+        const UInt64 version = ts->getVersion();
+        if (!isTimeSeriesVersionSupported(version) || isTimeSeriesVersionBefore(version, TimeSeriesVersion::MIN_WRITABLE))
+            return false;
+
+        for (auto kind : StorageTimeSeries::getTargetKinds())
+        {
+            if (!ts->hasTarget(kind))
+                continue;
+
+            auto target = ts->tryGetTargetTable(kind, context);
+            if (!target)
+                return false;
+            target = resolveStorageProxyLoading(target);
+            if (!target->isMergeTree() || target->as<StorageAlias>() || target->isRemote())
+                return false;
+            if (!DatabaseCatalog::instance().getDependentViews(target->getStorageID()).empty())
+                return false;
+        }
+
+        allow_multiple_blocks = true;
+        return true;
+    }
+
+    return false;
+}
+
 QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     ASTInsertQuery & query, StoragePtr table, QueryPipelineBuilder & pipeline, bool add_async_insert_queue_transform,
-    TableLockHolder * destination_lock)
+    bool allow_multiple_blocks_for_async_insert, TableLockHolder * destination_lock)
 {
     auto context = getContext();
 
@@ -588,7 +661,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
 
             return std::make_shared<AsyncInsertQueueTransform>(
                 in_header, context, query_ptr, insert_column_names, settings[Setting::async_insert_max_data_size],
-                std::move(*destination_lock), diverted_block, insert_dependencies, table, max_threads, no_squash, async_insert);
+                std::move(*destination_lock), diverted_block, insert_dependencies, table, max_threads, no_squash, async_insert,
+                allow_multiple_blocks_for_async_insert);
         });
 
         pipeline.setSinks([&](const SharedHeader & cur_header, QueryPipelineBuilder::StreamType) -> ProcessorPtr
@@ -779,7 +853,8 @@ bool InterpreterInsertQuery::queryHasOrderByAll(const ASTPtr & select)
 }
 
 QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
-    ASTInsertQuery & query, StoragePtr table, bool add_async_insert_queue_transform, TableLockHolder & destination_lock)
+    ASTInsertQuery & query, StoragePtr table, bool add_async_insert_queue_transform,
+    bool allow_multiple_blocks_for_async_insert, TableLockHolder & destination_lock)
 {
     ContextPtr select_context = getContext();
     applyTrivialInsertSelectOptimization(query, table->prefersLargeBlocks(), max_insert_threads, select_context);
@@ -800,7 +875,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
     /// resizes to 1 stream regardless.
     select_query_sorted = queryHasOrderByAll(query.select) && pipeline.getNumStreams() <= 1;
 
-    return addInsertToSelectPipeline(query, table, pipeline, add_async_insert_queue_transform, &destination_lock);
+    return addInsertToSelectPipeline(
+        query, table, pipeline, add_async_insert_queue_transform, allow_multiple_blocks_for_async_insert, &destination_lock);
 }
 
 
@@ -818,7 +894,8 @@ InterpreterInsertQuery::buildLocalInsertSelectPipelineForParallelReplicas(
     /// Parallel replicas builds its own local pipeline and never routes through the async insert queue,
     /// so it hands over no lock and the caller keeps it for the whole pipeline.
     auto local_pipeline = addInsertToSelectPipeline(
-        query, table, pipeline_builder, /* add_async_insert_queue_transform */ false, /* destination_lock */ nullptr);
+        query, table, pipeline_builder, /* add_async_insert_queue_transform */ false,
+        /* allow_multiple_blocks_for_async_insert */ false, /* destination_lock */ nullptr);
     return std::make_pair(std::move(local_pipeline), std::move(parallel_replicas_info));
 }
 
@@ -1668,6 +1745,7 @@ BlockIO InterpreterInsertQuery::execute()
             /// The remaining eligibility guards need the built SELECT pipeline, so
             /// `addInsertToSelectPipeline` makes the final decision.
             std::string_view reason;
+            bool allow_multiple_blocks = false;
             const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(table.get());
             /// A materialized view writes into its target table.
             const StoragePtr written_table = materialized_view ? materialized_view->tryGetTargetTable() : table;
@@ -1690,8 +1768,7 @@ BlockIO InterpreterInsertQuery::execute()
             /// settings alike: throw, unless the user opted out of the exception.
             else if (AsynchronousInsertQueue::checkInsideTransaction(context))
                 reason = "query runs inside a transaction";
-            /// `StorageAlias::isMergeTree` delegates to its target, so the alias needs no unwrapping.
-            else if (!written_table || !written_table->isMergeTree())
+            else if (!resolveAsyncInsertSelectDestination(written_table, context, allow_multiple_blocks))
                 reason = "destination table is not a MergeTree-family table";
             else if ((settings[Setting::insert_quorum].valueOr(0) > 1 || settings[Setting::insert_quorum].is_auto)
                 && !settings[Setting::insert_quorum_parallel])
@@ -1706,7 +1783,8 @@ BlockIO InterpreterInsertQuery::execute()
             if (!reason.empty())
                 LOG_DEBUG(logger, "INSERT ... SELECT will be executed synchronously (reason: {})", reason);
 
-            res.pipeline = buildInsertSelectPipeline(query, table, /* add_async_insert_queue_transform */ reason.empty(), table_lock);
+            res.pipeline = buildInsertSelectPipeline(
+                query, table, /* add_async_insert_queue_transform */ reason.empty(), allow_multiple_blocks, table_lock);
         }
     }
     else

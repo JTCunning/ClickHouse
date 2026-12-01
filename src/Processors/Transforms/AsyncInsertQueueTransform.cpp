@@ -15,6 +15,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/PushingAsyncPipelineExecutor.h>
+#include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/Sources/WaitForAsyncInsertSource.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Common/Exception.h>
@@ -186,6 +187,9 @@ Chunk AsyncInsertSelectSource::generate()
             [this] { return isCancelled(); }, static_cast<size_t>(flush_wait_cancellation_check_interval.count()));
         executor.execute();
     }
+    pipeline.finalizeWriteInQueryResultCache();
+    if (auto plan_log_capture = context->getPlanLogCapture())
+        plan_log_capture->captureStatistics(pipeline);
     logProcessorProfile(context, pipeline.getProcessors());
     pipeline.reset();
 
@@ -214,7 +218,8 @@ AsyncInsertQueueTransform::AsyncInsertQueueTransform(
     StoragePtr table_,
     size_t max_threads_,
     bool no_squash_,
-    bool async_insert_flag_)
+    bool async_insert_flag_,
+    bool allow_multiple_blocks_)
     : ExceptionKeepingTransform(header_, header_, /* ignore_on_start_and_finish */ false)
     , context(std::move(context_))
     , query_ast(std::move(query_ast_))
@@ -228,6 +233,7 @@ AsyncInsertQueueTransform::AsyncInsertQueueTransform(
     , max_threads(max_threads_)
     , no_squash(no_squash_)
     , async_insert_flag(async_insert_flag_)
+    , allow_multiple_blocks(allow_multiple_blocks_)
 {
 }
 
@@ -270,10 +276,11 @@ void AsyncInsertQueueTransform::startFallback()
 void AsyncInsertQueueTransform::fallBack()
 {
     queued_eligible = false;
-    held = nullptr;
+    held_chunks = 0;
+    held_estimated_bytes = 0;
     startFallback();
 
-    /// `pending` is still in arrival order, including `*held` at its original position.
+    /// `pending` is still in arrival order.
     while (!pending.empty())
     {
         fallback_executor->push(std::move(pending.front()));
@@ -304,29 +311,31 @@ void AsyncInsertQueueTransform::onConsume(Chunk chunk)
         return;
     }
 
-    if (!held)
+    if (held_chunks > 0 && !allow_multiple_blocks)
     {
-        const size_t estimated_bytes = estimateMaterializedBytes(chunk.getColumns(), chunk.getNumRows());
-        if (estimated_bytes > max_data_size)
-        {
-            LOG_DEBUG(
-                logger,
-                "INSERT ... SELECT will be executed synchronously (reason: estimated block size {} exceeds "
-                "async_insert_max_data_size {})",
-                estimated_bytes, max_data_size);
-            disqualify(std::move(chunk));
-            return;
-        }
-
-        /// Held as is: only a diverted block is materialized, so a fallback receives the chunks unchanged.
-        pending.push_back(std::move(chunk));
-        held = &pending.back();
+        /// A second non-empty block means the result is not a single block.
+        LOG_DEBUG(logger, "INSERT ... SELECT will be executed synchronously (reason: the result is not a single block)");
+        disqualify(std::move(chunk));
         return;
     }
 
-    /// A second non-empty block means the result is not a single block.
-    LOG_DEBUG(logger, "INSERT ... SELECT will be executed synchronously (reason: the result is not a single block)");
-    disqualify(std::move(chunk));
+    size_t next_estimated_bytes = held_estimated_bytes;
+    addSaturating(next_estimated_bytes, estimateMaterializedBytes(chunk.getColumns(), chunk.getNumRows()));
+    if (next_estimated_bytes > max_data_size)
+    {
+        LOG_DEBUG(
+            logger,
+            "INSERT ... SELECT will be executed synchronously (reason: estimated block size {} exceeds "
+            "async_insert_max_data_size {})",
+            next_estimated_bytes, max_data_size);
+        disqualify(std::move(chunk));
+        return;
+    }
+
+    /// Held as is: only diverted blocks are materialized, so a fallback receives the chunks unchanged.
+    held_estimated_bytes = next_estimated_bytes;
+    ++held_chunks;
+    pending.push_back(std::move(chunk));
 }
 
 bool AsyncInsertQueueTransform::canGenerate()
@@ -344,10 +353,24 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::onGenerate(
 
 AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemaining()
 {
-    if (held)
+    if (held_chunks > 0)
     {
-        auto block = getInputPort().getHeader().cloneWithColumns(held->getColumns());
-        materializeBlockInplace(block);
+        const Block & header = getInputPort().getHeader();
+        Blocks materialized_blocks;
+        materialized_blocks.reserve(held_chunks);
+        size_t materialized_bytes = 0;
+        for (const auto & chunk : pending)
+        {
+            if (chunk.getNumRows() == 0)
+                continue;
+
+            auto block = header.cloneWithColumns(chunk.getColumns());
+            materializeBlockInplace(block);
+            addSaturating(materialized_bytes, block.bytes());
+            if (materialized_bytes > max_data_size)
+                break;
+            materialized_blocks.push_back(std::move(block));
+        }
 
         /// Defensive: a killed or timed-out SELECT is normally cancelled before this runs, so its
         /// buffered block is never written. Guard anyway, and never write a result the SELECT
@@ -363,29 +386,37 @@ AsyncInsertQueueTransform::GenerateResult AsyncInsertQueueTransform::getRemainin
             return {};
 
         /// The estimate is per value, so a column of varying-width values can still overshoot.
-        if (const size_t materialized_bytes = block.bytes(); materialized_bytes > max_data_size)
+        if (materialized_bytes > max_data_size)
         {
             LOG_DEBUG(
                 logger,
                 "INSERT ... SELECT will be executed synchronously (reason: materialized block size {} exceeds "
                 "async_insert_max_data_size {})",
                 materialized_bytes, max_data_size);
-            block.clear();
+            materialized_blocks.clear();
             fallBack();
             fallback_executor->finish();
             return {};
         }
 
-        held = nullptr;
+        Block block = materialized_blocks.size() == 1
+            ? std::move(materialized_blocks.front())
+            : concatenateBlocks(materialized_blocks);
+        materialized_blocks.clear();
+        held_chunks = 0;
+        held_estimated_bytes = 0;
         pending.clear();
 
         auto async_query = query_ast->clone();
         auto & async_insert_query = async_query->as<ASTInsertQuery &>();
         /// `preprocessInsertQuery` rejects an empty format and a plain `INSERT ... SELECT` carries none.
         async_insert_query.format = "Native";
-        async_insert_query.columns = make_intrusive<ASTExpressionList>();
+        async_insert_query.reset(async_insert_query.select);
+        async_insert_query.reset(async_insert_query.settings_ast);
+        auto columns_ast = make_intrusive<ASTExpressionList>();
         for (const auto & name : insert_column_names)
-            async_insert_query.columns->children.push_back(make_intrusive<ASTIdentifier>(name));
+            columns_ast->children.push_back(make_intrusive<ASTIdentifier>(name));
+        async_insert_query.set(async_insert_query.columns, std::move(columns_ast));
 
         /// `AsyncInsertSelectSource` pushes it once this pipeline, and every lock it holds, is gone.
         diverted->query = std::move(async_query);
