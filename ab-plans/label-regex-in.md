@@ -7,6 +7,7 @@
 - Inside the real selector, the id set (built in place during plan optimization) costs the same for both forms (plan time 50.4 vs 52.8 ms and 45.2 vs 41.8 ms) and reads the same bytes (±0.6 MiB). The extracted tags subquery alone still shows −19 ms, so on this master the extracted subquery no longer stands for what the selector runs.
 - Master's dictionary scan (upstream #121650, merged 2026-11-02) does not serve `match`, `LIKE` or `startsWith` on a `keyValuePairs` Map element: 0 automaton builds, 0 posting lookups.
 - Unproven: the shares at 16 threads (the samples read shrinks, the id set build may not) and at 1M series in one metric (the handoff says the gap grows with series count).
+- 2026-12-01 upstream watch (master `3897b0dce6e5`): after the 2026-11-17 smoke, upstream PR 131794 (merged 2026-11-17) fixed the anchoring of PromQL regex matchers and upstream PR 132790 (merged 2026-11-24) switched the selector to a full match, also used for primary key pruning. Both change the regex arm, not the `IN` arm. Re-run the smoke on the master of the run (`clickhouse-ab-kit-dryrun` §1) before timing; the 111-value gap may move either way.
 
 ## Builds
 - One build: A = master at the base sha (any master at or after `74bc5daa929`, so it includes #121650, #127847 and #131678). Release build, no sanitizers. No branch: A and B are two query shapes on the same server.
