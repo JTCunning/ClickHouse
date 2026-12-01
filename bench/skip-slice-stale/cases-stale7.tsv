@@ -1,0 +1,2 @@
+I_5d_ago:rate	ts7	rate(m[5m])	-432000	0
+D1_7d_10m:rate	ts7	sum by (instance) (rate(m[5m]))	604800	600

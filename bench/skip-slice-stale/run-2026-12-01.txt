@@ -1,0 +1,12 @@
+# 2026-12-01 master 26.12.1.922 4a6df05e3c26, ROUNDS=11 TAG=ss1 ./emulate.py (data: ../fold-summary/gen.sh, ts 1,000 series x 24 h, ts7 200 series x 7 d; HASH=1: all arms identical on all 9 cases)
+case                   inner table    e2e wall  e2e cpu |  master     raw saved cpu  of e2e |   slice  filter | saved wall  of e2e  (ms, medians; saved = paired per round)
+A_1h_15s:rate          recentsamples        75      111 |      86      82       3.6    3.3% |     2.4     3.2 |        3.0    4.0%
+D1_24h_2m:rate         recentsamples       468      839 |     796     776      15.4    1.8% |    -1.3    24.8 |        6.0    1.3%
+G_24h_2m:delta         recentsamples       476      856 |     819     788      27.1    3.2% |    -0.1    17.6 |       24.0    5.0%
+D8_24h_10m:increase    recentsamples       196      334 |     323     296      25.0    7.5% |     3.3    23.8 |       13.0    6.6%
+D1_7d_10m:rate         samples             189      328 |     303     266      37.0   11.3% |    -0.3    37.5 |       21.5   11.4%
+D8_7d_10m:increase     samples             232      410 |     383     342      41.5   10.1% |    11.3    30.3 |       20.0    8.6%
+I_now:rate             recentsamples        24       24 |      13      12       1.5    6.4% |     1.8    -0.3 |        1.5    6.1%
+I_now:selector         recentsamples        24       23 |      14      12       2.1    9.2% |     2.1     0.0 |        1.0    4.2%
+I_5d_ago:rate          samples              54       86 |      70      61      10.8   12.7% |     8.0     2.6 |       13.0   24.1%
+(runs per arm: 10 after discarding round 1; max_threads=2; use_query_condition_cache=0; cpu = OSCPUVirtualTimeMicroseconds; master/raw = the per-series aggregation over the inner table, cpu ms)

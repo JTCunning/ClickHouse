@@ -1,0 +1,11 @@
+# 2026-12-01 master 4a6df05e3c26. Before this run, 1% of the series of ts got a stale marker 100 s before T_END (in the current 15 min bucket):
+# INSERT INTO ts (metric_name, tags, samples) SELECT 'm', map('job', concat('job', toString(i % 10)), 'instance', concat('host-', toString(intDiv(i, 10)), '.example.com:9100'), 'pod', concat('pod-', toString(i))), [(toDateTime64(<T_END> - 100 + (i * 7919 % 15000) / 1000 + 0.5, 3), reinterpretAsFloat64(toUInt64(9218868437227405314)))] FROM (SELECT number AS i FROM numbers(1000)) WHERE i % 100 = 0; OPTIMIZE TABLE ts FINAL
+# HASH=1: master = rawfilter on all three; sliced = raw differ from them on A_1h_15s only (a grid point whose last sample is the marker), as expected.
+case                   inner table    e2e wall  e2e cpu |  master     raw saved cpu  of e2e |   slice  filter | saved wall  of e2e  (ms, medians; saved = paired per round)
+A_1h_15s:rate          recentsamples        78      114 |      88      84       4.2    3.7% |     1.1     3.0 |        1.0    1.3%
+                       rawfilter (stale marker in the block, upper bound): cpu 87 ms, vs master +0.2 ms (+0.2% of e2e), wall vs master +2.0 ms
+D1_24h_2m:rate         recentsamples       486      853 |     825     797      27.9    3.3% |     0.8    25.1 |       13.0    2.7%
+                       rawfilter (stale marker in the block, upper bound): cpu 816 ms, vs master -6.5 ms (-0.8% of e2e), wall vs master -10.0 ms
+I_now:rate             recentsamples        26       25 |      14      12       2.6   10.3% |     1.9     0.9 |        3.0   11.3%
+                       rawfilter (stale marker in the block, upper bound): cpu 13 ms, vs master -1.5 ms (-5.9% of e2e), wall vs master -2.0 ms
+(runs per arm: 14 after discarding round 1; max_threads=2; use_query_condition_cache=0; cpu = OSCPUVirtualTimeMicroseconds; master/raw = the per-series aggregation over the inner table, cpu ms)

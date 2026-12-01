@@ -1,0 +1,8 @@
+# 2026-12-01 master 4a6df05e3c26. Before this run, 1% of the series of ts7 got a stale marker 5 d before T_END (1 h bucket rows):
+# INSERT INTO ts7 (metric_name, tags, samples) SELECT 'm', map('job', concat('job', toString(i % 10)), 'instance', concat('host-', toString(intDiv(i, 10)), '.example.com:9100'), 'pod', concat('pod-', toString(i))), [(toDateTime64(<T_END> - 432000 - 100 + (i * 7919 % 15000) / 1000 + 0.5, 3), reinterpretAsFloat64(toUInt64(9218868437227405314)))] FROM (SELECT number AS i FROM numbers(200)) WHERE i % 100 = 0; OPTIMIZE TABLE ts7 FINAL
+case                   inner table    e2e wall  e2e cpu |  master     raw saved cpu  of e2e |   slice  filter | saved wall  of e2e  (ms, medians; saved = paired per round)
+I_5d_ago:rate          samples              54       85 |      73      57      14.4   16.9% |    12.0     1.8 |       15.0   27.8%
+                       rawfilter (stale marker in the block, upper bound): cpu 60 ms, vs master -13.4 ms (-15.6% of e2e), wall vs master -14.0 ms
+D1_7d_10m:rate         samples             188      331 |     311     270      41.1   12.4% |     4.7    37.1 |       24.0   12.8%
+                       rawfilter (stale marker in the block, upper bound): cpu 308 ms, vs master -2.0 ms (-0.6% of e2e), wall vs master +0.0 ms
+(runs per arm: 14 after discarding round 1; max_threads=2; use_query_condition_cache=0; cpu = OSCPUVirtualTimeMicroseconds; master/raw = the per-series aggregation over the inner table, cpu ms)
