@@ -1,0 +1,5 @@
+# 2026-12-02: PR 134623's 05876 test (head 9971c97d2d04) on the master binaries, diffed against its .reference
+master: 26.12.1.1382 3227166dbce00c22993309e49d197e7dbd4d1ea2 -> identical (30 lines)
+2026-11-29-4a6df05e: 26.12.1.922 4a6df05e3c26c30d34e5f00d44015ab3440923af -> identical (30 lines)
+rule_cases.sql: identical output on both binaries (rule_cases.reference)
+(diff -q: same)
