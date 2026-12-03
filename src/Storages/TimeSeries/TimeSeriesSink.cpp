@@ -250,6 +250,104 @@ namespace
         }
     }
 
+    template <typename TimestampColumn>
+    std::optional<Block> tryMakeTypedTimeRangesBlock(
+        const PaddedPODArray<UInt8> & filter,
+        const IColumn & id_column,
+        const DataTypePtr & id_type,
+        std::span<const TimestampsArray> timestamps_arrays,
+        const DataTypePtr & timestamp_type,
+        size_t num_time_series)
+    {
+        auto out_min_time = timestamp_type->createColumn();
+        auto out_max_time = timestamp_type->createColumn();
+        auto * min_col = typeid_cast<TimestampColumn *>(out_min_time.get());
+        auto * max_col = typeid_cast<TimestampColumn *>(out_max_time.get());
+        if (!min_col || !max_col)
+            return std::nullopt;
+
+        std::array<std::pair<const ColumnArray::Offsets *, const TimestampColumn *>, 2> typed_arrays;
+        chassert(timestamps_arrays.size() <= typed_arrays.size());
+        for (size_t k = 0; k < timestamps_arrays.size(); ++k)
+        {
+            const auto * typed_ts = typeid_cast<const TimestampColumn *>(&timestamps_arrays[k].timestamps);
+            if (!typed_ts)
+                return std::nullopt;
+            typed_arrays[k] = {&timestamps_arrays[k].offsets, typed_ts};
+        }
+
+        using ValueType = typename TimestampColumn::ValueType;
+        auto & min_data = min_col->getData();
+        auto & max_data = max_col->getData();
+        min_data.reserve(num_time_series);
+        max_data.reserve(num_time_series);
+
+        MutableColumnPtr out_id;
+        size_t id_index = 0;
+        for (size_t i = 0; i < filter.size(); ++i)
+        {
+            if (!filter[i])
+                continue;
+
+            std::optional<std::pair<ValueType, ValueType>> min_max;
+            for (size_t k = 0; k < timestamps_arrays.size(); ++k)
+            {
+                const auto & offsets = *typed_arrays[k].first;
+                const size_t ts_start = (i == 0) ? 0 : offsets[i - 1];
+                const size_t ts_end = offsets[i];
+                if (ts_start == ts_end)
+                    continue;
+
+                const auto & data = typed_arrays[k].second->getData();
+                ValueType cur_min = data[ts_start];
+                ValueType cur_max = cur_min;
+                for (size_t j = ts_start + 1; j < ts_end; ++j)
+                {
+                    const ValueType v = data[j];
+                    if (v < cur_min)
+                        cur_min = v;
+                    if (v > cur_max)
+                        cur_max = v;
+                }
+                if (!min_max)
+                {
+                    min_max.emplace(cur_min, cur_max);
+                    continue;
+                }
+                if (cur_min < min_max->first)
+                    min_max->first = cur_min;
+                if (cur_max > min_max->second)
+                    min_max->second = cur_max;
+            }
+
+            if (min_max)
+            {
+                if (out_id)
+                    out_id->insertFrom(id_column, id_index);
+                min_data.push_back(min_max->first);
+                max_data.push_back(min_max->second);
+            }
+            else if (!out_id)
+            {
+                out_id = id_type->createColumn();
+                out_id->reserve(num_time_series);
+                if (id_index > 0)
+                    out_id->insertRangeFrom(id_column, 0, id_index);
+            }
+
+            ++id_index;
+        }
+
+        ColumnPtr id_result = out_id ? ColumnPtr(std::move(out_id)) : id_column.getPtr();
+        chassert(id_result->size() == min_data.size());
+
+        Block time_ranges_block;
+        time_ranges_block.insert(ColumnWithTypeAndName{id_result, id_type, TimeSeriesColumnNames::ID});
+        time_ranges_block.insert(ColumnWithTypeAndName{std::move(out_min_time), timestamp_type, TimeSeriesColumnNames::MinTime});
+        time_ranges_block.insert(ColumnWithTypeAndName{std::move(out_max_time), timestamp_type, TimeSeriesColumnNames::MaxTime});
+        return time_ranges_block;
+    }
+
     /// Builds a block for the time ranges table (the columns `id`, `min_time`, `max_time`) from the series in the input block:
     /// `timestamps_arrays` are the timestamps of each kind of samples present (see TimestampsArray), the range covers them all.
     /// `num_time_series` is the number of the series in the input block, used to reserve the columns.
@@ -261,6 +359,13 @@ namespace
         const DataTypePtr & timestamp_type,
         size_t num_time_series)
     {
+        if (auto block = tryMakeTypedTimeRangesBlock<ColumnDecimal<DateTime64>>(
+                filter, id_column, id_type, timestamps_arrays, timestamp_type, num_time_series))
+            return std::move(*block);
+        if (auto block = tryMakeTypedTimeRangesBlock<ColumnUInt32>(
+                filter, id_column, id_type, timestamps_arrays, timestamp_type, num_time_series))
+            return std::move(*block);
+
         auto out_id = id_type->createColumn();
         out_id->reserve(num_time_series);
 
@@ -504,6 +609,32 @@ namespace
             DataTypes{timestamp_type, value_type}, Strings{TimeSeriesColumnNames::Timestamp, TimeSeriesColumnNames::Value}));
     }
 
+    template <typename TimestampColumn>
+    bool isStrictlyIncreasingPerRow(
+        const PaddedPODArray<UInt8> & filter,
+        const ColumnArray::Offsets & ts_offsets,
+        const TimestampColumn & ts_timestamps,
+        std::string_view kind)
+    {
+        const auto & timestamps = ts_timestamps.getData();
+        for (size_t i = 0; i < filter.size(); ++i)
+        {
+            const size_t ts_start = (i == 0) ? 0 : ts_offsets[i - 1];
+            const size_t ts_end = ts_offsets[i];
+            if (!filter[i])
+            {
+                checkNoSamplesWithoutTimeSeries(ts_end - ts_start, kind);
+                continue;
+            }
+            for (size_t j = ts_start + 1; j < ts_end; ++j)
+            {
+                if (!(timestamps[j - 1] < timestamps[j]))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     /// One kind of samples of the input block, the float samples or the histogram samples, sorted and deduplicated per series (see
     /// sortSamples): the typed timestamps, the nested columns of the outer arrays in the order of the elements of the stored tuple
     /// (the timestamps first), the sorted indices, and the name and the type of the array column of the samples block they make
@@ -519,8 +650,21 @@ namespace
         }
 
         template <typename NewSampleWins>
-        void sort(const PaddedPODArray<UInt8> & filter, const ColumnArray::Offsets & offsets, const NewSampleWins & new_sample_wins, std::string_view kind)
+        void sort(
+            const PaddedPODArray<UInt8> & filter,
+            const ColumnArray::Offsets & offsets,
+            const NewSampleWins & new_sample_wins,
+            std::string_view kind,
+            bool allow_identity)
         {
+            if (allow_identity && isStrictlyIncreasingPerRow(filter, offsets, *timestamps, kind))
+            {
+                is_identity = true;
+                identity_offsets = &offsets;
+                return;
+            }
+            is_identity = false;
+            identity_offsets = nullptr;
             sortSamples(filter, offsets, *timestamps, new_sample_wins, kind, sorted_indices, sorted_offsets);
         }
 
@@ -532,6 +676,8 @@ namespace
         const DataTypePtr array_type;
         PaddedPODArray<size_t> sorted_indices;
         PaddedPODArray<size_t> sorted_offsets;
+        bool is_identity = false;
+        const ColumnArray::Offsets * identity_offsets = nullptr;
     };
 
     /// Writes the samples of one kind (see SortedSamples) into its array column of a samples block, a row per series and bucket of
@@ -540,14 +686,18 @@ namespace
     class SamplesArrayWriter
     {
     public:
-        SamplesArrayWriter(const SortedSamples<TimestampColumn> & source_, Decimal64 bucket_step_)
+        SamplesArrayWriter(const SortedSamples<TimestampColumn> & source_, Decimal64 bucket_step_, size_t reserve_rows)
             : source(source_), bucket_step(bucket_step_)
         {
-            /// The output columns are empty clones of the input ones: the rows are copied as they are with insertRangeFrom.
-            for (const IColumn * column : source.columns)
+            offsets->getData().reserve(reserve_rows);
+            if (!source.is_identity)
             {
-                destinations.push_back(column->cloneEmpty());
-                destinations.back()->reserve(source.sorted_indices.size());
+                /// The output columns are empty clones of the input ones: the rows are copied as they are with insertRangeFrom.
+                for (const IColumn * column : source.columns)
+                {
+                    destinations.push_back(column->cloneEmpty());
+                    destinations.back()->reserve(source.sorted_indices.size());
+                }
             }
         }
 
@@ -556,8 +706,17 @@ namespace
         {
             if (source.isAbsent())
                 return;
-            cursor = (row == 0) ? 0 : source.sorted_offsets[row - 1];
-            row_end = source.sorted_offsets[row];
+            if (source.is_identity)
+            {
+                const auto & orig = *source.identity_offsets;
+                cursor = (row == 0) ? 0 : orig[row - 1];
+                row_end = orig[row];
+            }
+            else
+            {
+                cursor = (row == 0) ? 0 : source.sorted_offsets[row - 1];
+                row_end = source.sorted_offsets[row];
+            }
         }
 
         /// Whether the row has samples left; they are sorted, so their buckets go in increasing order.
@@ -587,21 +746,45 @@ namespace
         /// The array column with the rows emitted so far. An absent kind gets its empty nested column from the type.
         ColumnWithTypeAndName finish()
         {
-            MutableColumnPtr nested;
-            if (destinations.empty())
+            ColumnPtr nested;
+            if (source.isAbsent())
+            {
                 nested = assert_cast<const DataTypeArray &>(*source.array_type).getNestedType()->createColumn();
+            }
+            else if (source.is_identity)
+            {
+                chassert(num_appended == source.timestamps->size());
+                Columns shared_columns;
+                shared_columns.reserve(source.columns.size());
+                for (const IColumn * column : source.columns)
+                    shared_columns.push_back(column->getPtr());
+                nested = ColumnTuple::create(std::move(shared_columns));
+            }
             else
+            {
                 nested = ColumnTuple::create(std::move(destinations));
-            return {ColumnArray::create(std::move(nested), std::move(offsets)), source.array_type, source.column_name};
+            }
+            return {ColumnArray::create(nested, std::move(offsets)), source.array_type, source.column_name};
         }
 
     private:
-        [[nodiscard]] Decimal64 timestampAt(size_t position) const { return toDecimal64(source.timestamps->getData()[source.sorted_indices[position]]); }
+        [[nodiscard]] Decimal64 timestampAt(size_t position) const
+        {
+            const size_t index = source.is_identity ? position : source.sorted_indices[position];
+            return toDecimal64(source.timestamps->getData()[index]);
+        }
         [[nodiscard]] Decimal64 bucketAt(size_t position) const { return getBucket(timestampAt(position), bucket_step); }
 
         /// Copies the samples `sorted_indices[begin, end)` of every column of the kind to the output columns.
         void appendSamples(size_t begin, size_t end)
         {
+            if (source.is_identity)
+            {
+                chassert(begin == num_appended);
+                num_appended += end - begin;
+                return;
+            }
+
             const size_t * const indices = source.sorted_indices.data();
 
             /// The indices are increasing, so the samples are copied by ranges:
@@ -644,9 +827,11 @@ namespace
         const TimestampColumn & ts_timestamps,
         const DataTypePtr & timestamp_type,
         std::span<const SortedSamples<TimestampColumn>> kinds,
-        Decimal64 bucket_step)
+        Decimal64 bucket_step,
+        bool * out_any_multi_bucket_series = nullptr)
     {
-        auto out_id = id_type->createColumn();
+        const size_t num_time_series = id_column.size();
+        MutableColumnPtr out_id;
 
         /// `cloneEmpty` keeps the scale of `DateTime64`.
         auto out_bucket = ts_timestamps.cloneEmpty();
@@ -655,12 +840,16 @@ namespace
         auto & bucket_data = assert_cast<TimestampColumn &>(*out_bucket).getData();
         auto & min_time_data = assert_cast<TimestampColumn &>(*out_min_time).getData();
         auto & max_time_data = assert_cast<TimestampColumn &>(*out_max_time).getData();
+        bucket_data.reserve(num_time_series);
+        min_time_data.reserve(num_time_series);
+        max_time_data.reserve(num_time_series);
 
         std::vector<SamplesArrayWriter<TimestampColumn>> writers;
         writers.reserve(kinds.size());
         for (const auto & kind : kinds)
-            writers.emplace_back(kind, bucket_step);
+            writers.emplace_back(kind, bucket_step, num_time_series);
 
+        bool any_multi_bucket = false;
         /// The filtered-in rows and the rows of `id_column` correspond one-to-one.
         size_t id_index = 0;
         for (size_t i = 0; i < filter.size(); ++i)
@@ -673,6 +862,7 @@ namespace
 
             /// The samples of each kind are sorted, so the buckets go in increasing order:
             /// the next row gets the earliest bucket which has samples of any kind left.
+            size_t series_buckets = 0;
             for (;;)
             {
                 std::optional<Decimal64> bucket;
@@ -684,7 +874,20 @@ namespace
                 if (!bucket)
                     break;
 
-                out_id->insertFrom(id_column, id_index);
+                ++series_buckets;
+                if (series_buckets > 1)
+                {
+                    any_multi_bucket = true;
+                    if (!out_id)
+                    {
+                        out_id = id_type->createColumn();
+                        out_id->reserve(num_time_series + 1);
+                        out_id->insertRangeFrom(id_column, 0, id_index + 1);
+                    }
+                }
+                if (out_id)
+                    out_id->insertFrom(id_column, id_index);
+
                 bucket_data.push_back(toTimestamp<TimestampColumn>(*bucket));
 
                 /// The time range of the row covers its samples of every kind.
@@ -706,17 +909,69 @@ namespace
                 max_time_data.push_back(toTimestamp<TimestampColumn>(time_range->second));
             }
 
+            if (series_buckets == 0 && !out_id)
+            {
+                out_id = id_type->createColumn();
+                out_id->reserve(num_time_series);
+                if (id_index > 0)
+                    out_id->insertRangeFrom(id_column, 0, id_index);
+            }
+
             ++id_index;
         }
 
+        if (out_any_multi_bucket_series)
+            *out_any_multi_bucket_series = any_multi_bucket;
+
+        ColumnPtr id_result = out_id ? ColumnPtr(std::move(out_id)) : id_column.getPtr();
+        chassert(id_result->size() == bucket_data.size());
+
         Block samples_block;
-        samples_block.insert(ColumnWithTypeAndName{std::move(out_id), id_type, TimeSeriesColumnNames::ID});
+        samples_block.insert(ColumnWithTypeAndName{id_result, id_type, TimeSeriesColumnNames::ID});
         for (auto & writer : writers)
             samples_block.insert(writer.finish());
         samples_block.insert(ColumnWithTypeAndName{std::move(out_bucket), timestamp_type, TimeSeriesColumnNames::Bucket});
         samples_block.insert(ColumnWithTypeAndName{std::move(out_min_time), timestamp_type, TimeSeriesColumnNames::MinTime});
         samples_block.insert(ColumnWithTypeAndName{std::move(out_max_time), timestamp_type, TimeSeriesColumnNames::MaxTime});
         return samples_block;
+    }
+
+    template <typename TimestampColumn>
+    std::optional<Block> tryRebucketBlock(
+        const Block & finer_block,
+        const TimestampColumn & ts_timestamps,
+        Decimal64 coarser_step,
+        bool any_multi_bucket_series)
+    {
+        const size_t rows = finer_block.rows();
+        const auto & min_data = assert_cast<const TimestampColumn &>(*finer_block.getByName(TimeSeriesColumnNames::MinTime).column).getData();
+        const auto & max_data = assert_cast<const TimestampColumn &>(*finer_block.getByName(TimeSeriesColumnNames::MaxTime).column).getData();
+        const auto & finer_bucket_data = assert_cast<const TimestampColumn &>(*finer_block.getByName(TimeSeriesColumnNames::Bucket).column).getData();
+        const IColumn & id_col = *finer_block.getByName(TimeSeriesColumnNames::ID).column;
+
+        auto coarser_bucket_col = ts_timestamps.cloneEmpty();
+        auto & coarser_bucket_data = assert_cast<TimestampColumn &>(*coarser_bucket_col).getData();
+        coarser_bucket_data.resize(rows);
+
+        bool all_buckets_equal = true;
+        for (size_t r = 0; r < rows; ++r)
+        {
+            const Decimal64 b_min = getBucket(toDecimal64(min_data[r]), coarser_step);
+            const Decimal64 b_max = getBucket(toDecimal64(max_data[r]), coarser_step);
+            if (b_min != b_max)
+                return std::nullopt;
+            const auto coarser_ts = toTimestamp<TimestampColumn>(b_min);
+            if (any_multi_bucket_series && r > 0 && coarser_bucket_data[r - 1] == coarser_ts && id_col.compareAt(r - 1, r, id_col, 1) == 0)
+                return std::nullopt;
+            coarser_bucket_data[r] = coarser_ts;
+            if (coarser_ts != finer_bucket_data[r])
+                all_buckets_equal = false;
+        }
+
+        Block coarser_block = finer_block;
+        if (!all_buckets_equal)
+            coarser_block.getByName(TimeSeriesColumnNames::Bucket).column = std::move(coarser_bucket_col);
+        return coarser_block;
     }
 
     /// Builds a block for a samples table of an earlier version storing one sample per row (the columns `id`, `timestamp`, `value`).
@@ -792,15 +1047,16 @@ namespace
                 std::move(histogram_columns),
                 TimeSeriesColumnNames::Histograms,
                 histograms_array_type}};
-        kinds[0].sort(filter, ts_offsets, makeFloatSampleWins(ts_values), "samples");
+        kinds[0].sort(filter, ts_offsets, makeFloatSampleWins(ts_values), "samples", /* allow_identity= */ true);
         if (histograms)
-            kinds[1].sort(filter, *histograms->outer_offsets, makeHistogramSampleWins(*histograms), "histogram samples");
+            kinds[1].sort(filter, *histograms->outer_offsets, makeHistogramSampleWins(*histograms), "histogram samples", /* allow_identity= */ false);
         const std::span<const SortedSamples<TimestampColumn>> used_kinds = std::span(kinds.data(), histograms_array_type ? 2 : 1);
 
         ColumnPtr series_histogram_hints;
-        const auto make_block = [&](Decimal64 bucket_step)
+        const auto make_block = [&](Decimal64 bucket_step, bool * out_any_multi_bucket = nullptr)
         {
-            auto block = makeSamplesBlock(filter, id_column, id_type, ts_timestamps, timestamp_type, used_kinds, bucket_step);
+            auto block = makeSamplesBlock(
+                filter, id_column, id_type, ts_timestamps, timestamp_type, used_kinds, bucket_step, out_any_multi_bucket);
             if (histograms)
             {
                 /// The writer creates fresh columns, so mutation does not copy their data. Both tables have the same flattened
@@ -827,18 +1083,41 @@ namespace
         };
 
         SamplesBlocks res;
-        res.samples_block = make_block(samples_bucket_step);
+        if (!recent_samples_bucket_step)
+        {
+            res.samples_block = make_block(samples_bucket_step);
+            return res;
+        }
 
-        if (recent_samples_bucket_step)
+        if (*recent_samples_bucket_step == samples_bucket_step)
         {
             /// The same block is reused if the buckets of the two tables have the same step
             /// (a Block copy is cheap: it only copies column pointers).
-            if (*recent_samples_bucket_step == samples_bucket_step)
-                res.recent_samples_block = res.samples_block;
-            else
-                res.recent_samples_block = make_block(*recent_samples_bucket_step);
+            res.samples_block = make_block(samples_bucket_step);
+            res.recent_samples_block = res.samples_block;
+            return res;
         }
 
+        const Decimal64 finer_step = std::min(samples_bucket_step, *recent_samples_bucket_step);
+        const Decimal64 coarser_step = std::max(samples_bucket_step, *recent_samples_bucket_step);
+        bool any_multi_bucket = false;
+        Block finer_block = make_block(finer_step, &any_multi_bucket);
+        Block coarser_block;
+        if (auto shared = tryRebucketBlock(finer_block, ts_timestamps, coarser_step, any_multi_bucket))
+            coarser_block = std::move(*shared);
+        else
+            coarser_block = make_block(coarser_step);
+
+        if (samples_bucket_step <= *recent_samples_bucket_step)
+        {
+            res.samples_block = std::move(finer_block);
+            res.recent_samples_block = std::move(coarser_block);
+        }
+        else
+        {
+            res.recent_samples_block = std::move(finer_block);
+            res.samples_block = std::move(coarser_block);
+        }
         return res;
     }
 
