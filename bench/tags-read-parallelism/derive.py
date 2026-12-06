@@ -5,7 +5,8 @@
 import re
 for k in range(4):
     s=open(f"sub_{k}.sql").read()
-    a=s.index(" ALL LEFT JOIN ("); b=s.index(" AS time_ranges_subquery USING (id)")+len(" AS time_ranges_subquery USING (id)")
+    a=re.search(r" (ALL|ANY) LEFT JOIN \(", s).start()  # ANY since upstream PR 127847 (merged 2026-11-12)
+    b=s.index(" AS time_ranges_subquery USING (id)")+len(" AS time_ranges_subquery USING (id)")
     nj=s[:a]+s[b:]
     nj=re.sub(r", or\(equals\(time_ranges_subquery\.matched, 1\), notEquals\(tupleElement\(id, 1\), sipHash64\('[^']*'\)\)\)\)$", ")", nj)
     nj=re.sub(r", equals\(time_ranges_subquery\.matched, 1\)\)$", ")", nj)

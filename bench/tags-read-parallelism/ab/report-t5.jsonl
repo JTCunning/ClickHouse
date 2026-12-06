@@ -1,0 +1,12 @@
+{"shape": 2, "max_threads": 4, "variant": "readimpl", "n": 14, "med": 100.0, "mn": 92.0, "mx": 117.0, "cpu": 305.221, "mem_mib": 113.9}
+{"shape": 2, "max_threads": 4, "variant": "defaults", "n": 14, "med": 97.5, "mn": 92.0, "mx": 145.0, "cpu": 306.49850000000004, "mem_mib": 111.8}
+{"shape": 2, "max_threads": 4, "defaults_vs_readimpl": 0.975, "p": 0.80006}
+{"shape": 2, "max_threads": 16, "variant": "readimpl", "n": 14, "med": 78.0, "mn": 75.0, "mx": 82.0, "cpu": 371.271, "mem_mib": 103.2}
+{"shape": 2, "max_threads": 16, "variant": "defaults", "n": 14, "med": 80.0, "mn": 72.0, "mx": 90.0, "cpu": 346.42150000000004, "mem_mib": 111.3}
+{"shape": 2, "max_threads": 16, "defaults_vs_readimpl": 1.026, "p": 0.27747}
+{"shape": 3, "max_threads": 4, "variant": "readimpl", "n": 14, "med": 292.5, "mn": 280.0, "mx": 484.0, "cpu": 734.636, "mem_mib": 344.6}
+{"shape": 3, "max_threads": 4, "variant": "defaults", "n": 14, "med": 300.0, "mn": 288.0, "mx": 322.0, "cpu": 733.1089999999999, "mem_mib": 342.6}
+{"shape": 3, "max_threads": 4, "defaults_vs_readimpl": 1.026, "p": 0.02142}
+{"shape": 3, "max_threads": 16, "variant": "readimpl", "n": 14, "med": 352.0, "mn": 323.0, "mx": 429.0, "cpu": 903.2315, "mem_mib": 397.8}
+{"shape": 3, "max_threads": 16, "variant": "defaults", "n": 14, "med": 349.5, "mn": 330.0, "mx": 362.0, "cpu": 892.9960000000001, "mem_mib": 409.4}
+{"shape": 3, "max_threads": 16, "defaults_vs_readimpl": 0.993, "p": 0.76498}

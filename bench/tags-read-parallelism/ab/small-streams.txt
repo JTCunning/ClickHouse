@@ -1,0 +1,16 @@
+shape0 cap_on: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape0 cap_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape0 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape0 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_on: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape2 cap_on: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2;1 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 2 → 1
+shape2 cap_off: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2;1 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 2 → 1
+shape2 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape2 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2;2 MergingSortedTransform 2 → 1
+shape3 cap_on: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape3 cap_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape3 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape3 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2;1 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 2 → 1

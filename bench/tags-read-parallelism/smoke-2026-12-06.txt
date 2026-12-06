@@ -1,0 +1,30 @@
+Dry run of the row-6 A/B kit (tags-read-parallelism), 2026-12-06 02:02-02:04 PT, A/B backlog run (job promql-ab-backlog).
+Host: 16 vCPU Intel Xeon (VM, AVX-512), 31 GiB, no swap. One server (the plan compares settings on one build).
+Build: base 9b43b39f3f15 (master of 2026-12-06 02:45 UTC), version 26.12.1.1, clang 23.1.6, CI no-LTO PR flags, -g0: non-LTO, non-PGO build.
+That base includes upstream PR 127847 (the time ranges join is `ANY LEFT JOIN`), 129064 (id-ranges index hint), 122051 (native histograms,
+TimeSeries version 12). Table: `TimeSeries SETTINGS version = 12, samples_bucket_step_seconds = 3600` (bucketed samples, so readImpl sets
+merge_tree_min_rows_for_concurrent_read = 0 as well as min_bytes = 4 MiB, as the kit's AS_EXECUTED assumes).
+Server: bench config.xml with ports 19010/18133, max_server_memory_usage 16 GB, max_memory_usage 14 GB.
+
+Data: SERIES=100000 SAMPLES=20 ./load.sh (the plan's "small" size, 1/10 of the report size). Every inner table merged to 1 part:
+  tags 100,000 rows 4.88 MiB; timeranges 100,000 rows 1.74 MiB; samples 200,000 rows (bucketed) 4.28 MiB; recentsamples 2 parts 5.77 MiB.
+
+A. Static checks
+  - The query window comes from t_end, written by load.sh at fill time (gen.py/full.py read it). The only fixed epoch is in
+    example_tags_subquery_job3.sql, which nothing times. -> ok
+  - No `rg` in the kit's scripts. -> ok
+  - derive.py looked for " ALL LEFT JOIN (", but this master generates "ANY LEFT JOIN" (upstream PR 127847): the kit failed here.
+    Fixed in derive.py (accepts ALL or ANY), then re-run from gen.py. -> kit fixed
+  - T5 had no interleaved runner (the plan ran sweep2.py twice, one after the other). Added t5.py: readImpl's thresholds against the
+    defaults, interleaved per round with the order alternating, round 0 dropped, Mann-Whitney p printed. -> kit extended
+
+B. Stream counts, MT=16 (streams.sh, small size): every shape reads at most 2 streams per side here, because the tables are under the
+   4 MiB / 163840-row concurrent-read thresholds at 100k series. The stream claims need the report size (see the results). -> as expected
+
+C. Direction, 5 interleaved rounds, max_threads 1 and 16 (sweep.py 5 0,1,2,3 1,16; sweep2.py 5 2,3 1,16):
+  - correctness: every variant returned the same sum(sipHash64(x)), count() per shape (42 / 10,000 / 9,848 / 50,175 series).
+  - shape 3 `{__name__=~"metric_1.*"}` current 57 ms (1 thread) -> 44.5 ms (16); hash not in order 51 ms at 16 threads.
+  - sweep2 shape 3: current 62 -> 51.5 ms, no join 36.5 -> 35.5 ms (flat: the collector), id only 25 -> 23 ms.
+  -> kit runs end to end; direction as the plan says (the collector shape doesn't scale). Sizes are too small to judge.
+
+Servers stopped and data removed.

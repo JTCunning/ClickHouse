@@ -1,0 +1,16 @@
+shape0 cap_on: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape0 cap_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape0 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape0 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_on: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder)
+shape1 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 2;2 MergingSortedTransform 2 → 1
+shape2 cap_on: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 13;12 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 13 → 1
+shape2 cap_off: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 16;15 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 16 → 1
+shape2 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 12;5 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 12 → 1
+shape2 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;2 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 16;2 MergingSortedTransform 16 → 1
+shape3 cap_on: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 8;12 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 8 → 1
+shape3 cap_off: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 8;15 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 8 → 1
+shape3 cap_off+default_thresholds: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 9;5 MergeTreeSelect(pool: ReadPoolInOrder, algorithm: InOrder);1 MergingSortedTransform 9 → 1
+shape3 cap_off+read_in_order_off: 1 MergeJoinTransform 2 → 1;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 16;1 MergeTreeSelect(pool: ReadPool, algorithm: Thread) × 8;1 MergingSortedTransform 16 → 1;1 MergingSortedTransform 8 → 1

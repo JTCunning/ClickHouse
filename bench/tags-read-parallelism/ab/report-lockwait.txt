@@ -1,0 +1,7 @@
+Row 1:
+──────
+samples:      4119
+threads:      17
+in_lock_wait: 3763
+top_frames:   ['syscall','std::__1::pair<std::__1::__hash_iterator<std::__1::__hash_node<std::__1::__hash_value_type<DB::ContextTimeSeriesTagsCollector::TagsKey, unsigned long>, void*>*>, bool> std::__1::__hash_table<std::__1::__hash_value_type<DB::ContextTimeSeriesTagsCollector::TagsKey, unsigned long>, std::__1::__unordered_map_hasher<DB::ContextTimeSeriesTagsCollector::TagsKey, std::__1::pair<DB::ContextTimeSeriesTagsCollector::TagsKey const, unsigned long>, DB::ContextTimeSeriesTagsCollector::Hash, DB::ContextTimeSeriesTagsCollector::Equal>, std::__1::__unordered_map_equal<DB::ContextTimeSeriesTagsCollector::TagsKey, std::__1::pair<DB::ContextTimeSeriesTagsCollector::TagsKey const, unsig
+6467	18

@@ -1,0 +1,12 @@
+{"shape": 0, "selector": "metric_1{job=\"job3\"}", "max_threads": 1, "med": 16.0, "mn": 15.0, "mx": 18.0, "cpu": 15.7, "read_rows": 29295, "mem_mib": 5.3}
+{"shape": 1, "selector": "metric_0", "max_threads": 1, "med": 149.5, "mn": 146.0, "mx": 157.0, "cpu": 149.35500000000002, "read_rows": 313092, "mem_mib": 68.6}
+{"shape": 2, "selector": "{job=\"job3\"}", "max_threads": 1, "med": 648.5, "mn": 636.0, "mx": 690.0, "cpu": 649.4195, "read_rows": 3000000, "mem_mib": 75.5}
+{"shape": 3, "selector": "{__name__=~\"metric_1.*\"}", "max_threads": 1, "med": 912.5, "mn": 895.0, "mx": 961.0, "cpu": 911.539, "read_rows": 2016984, "mem_mib": 373.0}
+{"shape": 0, "selector": "metric_1{job=\"job3\"}", "max_threads": 4, "med": 14.0, "mn": 13.0, "mx": 14.0, "cpu": 18.0345, "read_rows": 29295, "mem_mib": 5.1}
+{"shape": 1, "selector": "metric_0", "max_threads": 4, "med": 64.0, "mn": 61.0, "mx": 67.0, "cpu": 154.747, "read_rows": 313092, "mem_mib": 69.2}
+{"shape": 2, "selector": "{job=\"job3\"}", "max_threads": 4, "med": 214.0, "mn": 212.0, "mx": 215.0, "cpu": 700.0915, "read_rows": 3000000, "mem_mib": 109.6}
+{"shape": 3, "selector": "{__name__=~\"metric_1.*\"}", "max_threads": 4, "med": 417.0, "mn": 391.0, "mx": 444.0, "cpu": 1071.9995, "read_rows": 2016984, "mem_mib": 373.7}
+{"shape": 0, "selector": "metric_1{job=\"job3\"}", "max_threads": 16, "med": 15.0, "mn": 14.0, "mx": 16.0, "cpu": 20.067, "read_rows": 29295, "mem_mib": 5.2}
+{"shape": 1, "selector": "metric_0", "max_threads": 16, "med": 77.5, "mn": 67.0, "mx": 89.0, "cpu": 230.402, "read_rows": 313092, "mem_mib": 70.6}
+{"shape": 2, "selector": "{job=\"job3\"}", "max_threads": 16, "med": 139.0, "mn": 126.0, "mx": 180.0, "cpu": 837.9225, "read_rows": 3000000, "mem_mib": 104.8}
+{"shape": 3, "selector": "{__name__=~\"metric_1.*\"}", "max_threads": 16, "med": 447.5, "mn": 413.0, "mx": 539.0, "cpu": 1394.2465, "read_rows": 2016984, "mem_mib": 416.9}

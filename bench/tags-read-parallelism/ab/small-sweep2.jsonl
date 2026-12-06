@@ -1,0 +1,12 @@
+{"shape": 2, "max_threads": 1, "variant": "current", "n": 4, "med": 32.0, "mn": 30.0, "mx": 33.0, "cpu": 31.962}
+{"shape": 2, "max_threads": 1, "variant": "no_join", "n": 4, "med": 19.5, "mn": 19.0, "mx": 20.0, "cpu": 19.805}
+{"shape": 2, "max_threads": 1, "variant": "ids_only", "n": 4, "med": 19.5, "mn": 18.0, "mx": 21.0, "cpu": 19.644}
+{"shape": 2, "max_threads": 16, "variant": "current", "n": 4, "med": 24.0, "mn": 22.0, "mx": 26.0, "cpu": 40.0445}
+{"shape": 2, "max_threads": 16, "variant": "no_join", "n": 4, "med": 14.5, "mn": 14.0, "mx": 15.0, "cpu": 21.094}
+{"shape": 2, "max_threads": 16, "variant": "ids_only", "n": 4, "med": 14.0, "mn": 14.0, "mx": 17.0, "cpu": 21.866}
+{"shape": 3, "max_threads": 1, "variant": "current", "n": 4, "med": 62.0, "mn": 58.0, "mx": 66.0, "cpu": 62.0385}
+{"shape": 3, "max_threads": 1, "variant": "no_join", "n": 4, "med": 36.5, "mn": 35.0, "mx": 48.0, "cpu": 36.365}
+{"shape": 3, "max_threads": 1, "variant": "ids_only", "n": 4, "med": 25.0, "mn": 24.0, "mx": 27.0, "cpu": 25.180500000000002}
+{"shape": 3, "max_threads": 16, "variant": "current", "n": 4, "med": 51.5, "mn": 49.0, "mx": 55.0, "cpu": 78.939}
+{"shape": 3, "max_threads": 16, "variant": "no_join", "n": 4, "med": 35.5, "mn": 35.0, "mx": 39.0, "cpu": 36.093}
+{"shape": 3, "max_threads": 16, "variant": "ids_only", "n": 4, "med": 23.0, "mn": 21.0, "mx": 23.0, "cpu": 30.0875}

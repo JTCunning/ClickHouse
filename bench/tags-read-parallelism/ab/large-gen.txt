@@ -1,0 +1,4 @@
+0 metric_1{job="job3"} 1598
+1 metric_0 1550
+2 {job="job3"} 1228
+3 {__name__=~"metric_1.*"} 1223
