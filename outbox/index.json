@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-06T13:27:57Z",
+  "updated": "2026-12-06T13:28:42Z",
   "repo": "JTCunning/ClickHouse",
   "research_branch": "lilred-research",
   "statuses": {
@@ -624,7 +624,8 @@
       "issue": 31,
       "pr_text": "prs/sorted-merge-arena-reuse.md",
       "ab_plan": "ab-plans/sorted-merge-arena-reuse.md",
-      "report": "reports/2026-12-06-sorted-merge-arena-reuse.md"
+      "report": "reports/2026-12-06-sorted-merge-arena-reuse.md",
+      "results": "https://github.com/JTCunning/ClickHouse/issues/31#issuecomment-7458193569"
     }
   ]
 }
