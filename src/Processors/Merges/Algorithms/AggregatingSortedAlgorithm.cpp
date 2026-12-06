@@ -194,8 +194,9 @@ void AggregatingSortedAlgorithm::AggregatingMergedData::startGroup(const ColumnR
     /// `finishGroup` copied the results of the previous group into the result columns and destroyed its states,
     /// so nothing points into the arena any more. Clear it rather than create a new one: a new arena allocates a new
     /// chunk, and increments the atomic `ArenaAllocChunks` profile event, for every group that uses the arena
-    /// (e.g. every row of `SimpleAggregateFunction(any, String)` or `SimpleAggregateFunction(timeSeriesGroupArray, ...)`).
-    if (def.allocates_memory_in_arena)
+    /// (e.g. every row of `SimpleAggregateFunction(groupArrayArray, ...)` or `SimpleAggregateFunction(timeSeriesGroupArray, ...)`).
+    /// An arena that no group has used since the last clear is left alone.
+    if (def.allocates_memory_in_arena && def.arena->usedBytes() > 0)
         def.arena->clear();
 
     /// Reset simple aggregation states for next row

@@ -811,7 +811,8 @@ void SummingSortedAlgorithm::SummingMergedData::startGroup(ColumnRawPtrs & raw_c
     /// `finishGroup` copied the results of the previous group into the result columns and destroyed its states,
     /// so nothing points into the arena any more. Clear it rather than create a new one, which would allocate a new chunk
     /// for every group that uses the arena (see `AggregatingSortedAlgorithm::AggregatingMergedData::startGroup`).
-    if (def.allocates_memory_in_arena)
+    /// A merge of plain sums creates the arena too (see `addRowImpl`) but never allocates in it, so it skips this.
+    if (def.allocates_memory_in_arena && def.arena->usedBytes() > 0)
         def.arena->clear();
 
     /// Reset aggregation states for next row

@@ -10,6 +10,7 @@
 #include <Common/memcpySmall.h>
 #include <base/getPageSize.h>
 #include <base/arithmeticOverflow.h>
+#include <base/MemorySanitizer.h>
 
 #if __has_include(<sanitizer/asan_interface.h>) && defined(ADDRESS_SANITIZER)
 #   include <sanitizer/asan_interface.h>
@@ -394,7 +395,9 @@ public:
         if (!head.empty() && head.size() <= roundUpToPageSize(initial_size, page_size))
         {
             head.pos = head.begin;
+            /// The kept memory is as inaccessible and uninitialized as a new chunk.
             ASAN_POISON_MEMORY_REGION(head.begin, head.size());
+            __msan_poison(head.begin, head.size());
             allocated_bytes = head.size();
         }
         else
