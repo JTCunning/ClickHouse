@@ -1,0 +1,8 @@
+query_index	display_name	baseline_runs	contender_runs	baseline_median	contender_median	relative_change	p_value	status
+0	SELECT id, timeSeriesGroupArray(samples) FROM ts_group_array_rows GROUP BY id FORMAT Null	13	13	0.297438144684	0.296494722366	-0.00317182693063	0.399617253597	same
+1	SELECT id, timeSeriesGroupArrayState(samples) FROM ts_group_array_rows GROUP BY id FORMAT Null	13	13	0.241797208786	0.236084938049	-0.0236242211619	0.664305583464	same
+2	SELECT id, timeSeriesGroupArray(timestamp, value) FROM ts_group_array_samples GROUP BY id FORMAT Null	13	13	0.280970335007	0.287213563919	0.0222202422622	0.632891257313	same
+3	SELECT id, timeSeriesGroupArrayState(timestamp, value) FROM ts_group_array_samples GROUP BY id FORMAT Null	13	13	0.235525131226	0.231499433517	-0.0170924337763	0.0870438215629	same
+4	SELECT id, samples FROM ts_group_array_parts FINAL FORMAT Null	13	13	0.314409732819	0.303490877151	-0.0347281096206	0.0223573846461	faster
+5	SELECT id, samples FROM ts_group_array_parts FORMAT Null	13	13	0.0918173789978	0.0897929668427	-0.0220482459557	0.123286149605	same
+6	INSERT INTO ts_group_array_merged SELECT id, samples FROM ts_group_array_rows SETTINGS optimize_on_insert = 1, max_insert_threads = 1	13	13	0.610544919968	0.624052286148	0.022123460107	0.273124652562	same

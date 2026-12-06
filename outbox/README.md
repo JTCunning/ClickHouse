@@ -2,11 +2,15 @@
 
 What James does for lil red, in order. When a move is done, its row leaves this list: a submitted item moves to **Submitted**, and an item lil red is working on moves to **With lil red**.
 
-Generated from [`index.json`](index.json) by `render.py`; don't edit this file by hand. Updated 2026-11-28 11:02 UTC.
+Generated from [`index.json`](index.json) by `render.py`; don't edit this file by hand. Updated 2026-12-06 13:27 UTC.
 
 ## For you, in order
 
-Nothing for you right now.
+| # | your move | item | issue | what it's for |
+|---|---|---|---|---|
+| 1 | **Submit**: `submit sorted-merge-arena-reuse` | [sorted-merge-arena-reuse](../prs/sorted-merge-arena-reuse.md) | [#31](https://github.com/JTCunning/ClickHouse/issues/31) | built: TimeSeries remote-write ingest -4.1% server CPU per sample (4/4 pairs), samples-table merges -8.2..-8.6%; PromQL reads unchanged |
+
+Order: review fixes to sync first (an upstream reviewer is waiting), then submits, then decisions, then builds. Within each, lil red's `priority` order. A move is a command for the `lil-red-outbox` skill; answer a decision on the item's issue.
 
 ## With lil red: nothing for you
 

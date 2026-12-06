@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-11-28T11:02:20Z",
+  "updated": "2026-12-06T13:27:57Z",
   "repo": "JTCunning/ClickHouse",
   "research_branch": "lilred-research",
   "statuses": {
@@ -586,6 +586,45 @@
       "report": "reports/2026-11-25-sink-lazy-pipelines.md",
       "upstream_pr": 134529,
       "submitted_head": "7b6fce7643eda21b75d3199d74552454ad19c7ce"
+    },
+    {
+      "slug": "sorted-merge-arena-reuse",
+      "priority": 17,
+      "status": "ready-to-submit",
+      "title": "Reuse the arena of simple aggregate states across groups in merges",
+      "branch": "lilred-perf-sorted-merge-arena-reuse",
+      "summary": "built: TimeSeries remote-write ingest -4.1% server CPU per sample (4/4 pairs), samples-table merges -8.2..-8.6%; PromQL reads unchanged",
+      "claim": "Remote-write ingest at 1M+ series: merge CPU of the samples tables -2..-5% and insert CPU -0..-2%, PromQL reads flat; timeseries_group_array.xml FINAL -3..-8%, optimize_on_insert INSERT -2..-5%; ArenaAllocChunks of a 10,000-group merge ~10,000 -> a handful.",
+      "perf_tests": [
+        "tests/performance/timeseries_group_array.xml"
+      ],
+      "guard_perf_tests": [],
+      "tests": {
+        "stateless": [
+          "06049_simple_aggregate_merge_arena_reuse"
+        ],
+        "also_run": [
+          "00915_simple_aggregate_function",
+          "00915_simple_aggregate_function_summing_merge_tree",
+          "01630_simple_aggregate_all_functions_in_aggregating_merge_tree",
+          "01630_simple_aggregate_all_functions_in_summing_merge_tree",
+          "01913_summing_mt_and_simple_agg_function_with_lc",
+          "03039_dynamic_aggregating_merge_tree",
+          "03039_dynamic_summing_merge_tree",
+          "03254_timeseries_group_array",
+          "05056_timeseries_group_array_merge_states"
+        ],
+        "integration": [],
+        "gtest_filter": "Arena.*"
+      },
+      "pass_if": "06049 passes on B; on A it fails in exactly its 3 ArenaAllocChunks lines (0 instead of 1). gtest Arena.* passes. timeseries-ab-bench --mode both: server CPU per sample and samples-table merge CPU lower on B, reads not slower, equivalence gate passes. perf.py on timeseries_group_array.xml: FINAL (q4) faster, no query slower.",
+      "notes": "Run 1 here 2026-12-06 (results comment on #31): pass. Ingest on 0fb083dce468, perf.py and tests on f9f421a8471a (adds the usedBytes guard and MSan poisoning); head aeb2c19de5e changes only test 06049. The bench tests write CPU unpaired (p 0.20 with 4 cells); every pair moved -3.7..-4.4%. The perf XML's optimize_on_insert INSERT didn't move (+2.2%, same). Preflight: round 1 no Blocker/Major (nits taken), round 2 Approve (text nits taken). Merges cleanly with master cc1250811de; 06049 free. Upstream PR 117095 (open) changes the same startGroup; independent.",
+      "base": "9b43b39f3f15e9588d9b9198f1e7782e64c40bd9",
+      "head": "aeb2c19de5e",
+      "issue": 31,
+      "pr_text": "prs/sorted-merge-arena-reuse.md",
+      "ab_plan": "ab-plans/sorted-merge-arena-reuse.md",
+      "report": "reports/2026-12-06-sorted-merge-arena-reuse.md"
     }
   ]
 }

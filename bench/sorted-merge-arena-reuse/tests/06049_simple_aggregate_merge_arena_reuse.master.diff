@@ -1,0 +1,8 @@
+4,6c4,6
+< 06049_aggregating_final	1
+< 06049_aggregating_optimize	1
+< 06049_summing_optimize	1
+---
+> 06049_aggregating_final	0
+> 06049_aggregating_optimize	0
+> 06049_summing_optimize	0
