@@ -379,6 +379,33 @@ public:
         return res;
     }
 
+    /** Forget all allocations, as if the arena was just created, so that the caller can fill it again.
+      * Every pointer into the arena becomes invalid.
+      * The last MemoryChunk is kept for the next allocations if it is not larger than the first chunk
+      * of an arena (`initial_size` rounded up to the page size), so that a caller that needs an empty
+      * arena for many small units of work (for example, one group of a merge) does not free and
+      * allocate a chunk each time. A larger chunk is freed, so that one large unit of work does not
+      * keep its memory for the rest of the arena's life.
+      */
+    void clear()
+    {
+        head.prev.reset();
+
+        if (!head.empty() && head.size() <= roundUpToPageSize(initial_size, page_size))
+        {
+            head.pos = head.begin;
+            ASAN_POISON_MEMORY_REGION(head.begin, head.size());
+            allocated_bytes = head.size();
+        }
+        else
+        {
+            head = MemoryChunk();
+            allocated_bytes = 0;
+        }
+
+        used_bytes = 0;
+    }
+
     /// Size of all MemoryChunks in bytes.
     [[nodiscard]] size_t allocatedBytes() const { return allocated_bytes; }
 

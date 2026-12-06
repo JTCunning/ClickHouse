@@ -791,10 +791,7 @@ void SummingSortedAlgorithm::SummingMergedData::initialize(const DB::Block & hea
 
     /// Just to make startGroup() simpler.
     if (def.allocates_memory_in_arena)
-    {
         def.arena = std::make_unique<Arena>();
-        def.arena_size = def.arena->allocatedBytes();
-    }
 }
 
 void SummingSortedAlgorithm::SummingMergedData::startGroup(ColumnRawPtrs & raw_columns, size_t row)
@@ -811,15 +808,15 @@ void SummingSortedAlgorithm::SummingMergedData::startGroup(ColumnRawPtrs & raw_c
         def.columns_need_exact_copy,
         def.column_numbers_not_to_aggregate);
 
+    /// `finishGroup` copied the results of the previous group into the result columns and destroyed its states,
+    /// so nothing points into the arena any more. Clear it rather than create a new one, which would allocate a new chunk
+    /// for every group that uses the arena (see `AggregatingSortedAlgorithm::AggregatingMergedData::startGroup`).
+    if (def.allocates_memory_in_arena)
+        def.arena->clear();
+
     /// Reset aggregation states for next row
     for (auto & desc : def.columns_to_aggregate)
         desc.createState();
-
-    if (def.allocates_memory_in_arena && def.arena->allocatedBytes() > def.arena_size)
-    {
-        def.arena = std::make_unique<Arena>();
-        def.arena_size = def.arena->allocatedBytes();
-    }
 
     if (def.maps_to_sum.empty())
     {
@@ -940,7 +937,6 @@ void SummingSortedAlgorithm::SummingMergedData::addRowImpl(ColumnRawPtrs & raw_c
             if (!def.allocates_memory_in_arena)
             {
                 def.arena = std::make_unique<Arena>();
-                def.arena_size = def.arena->allocatedBytes();
                 def.allocates_memory_in_arena = true;
             }
 
