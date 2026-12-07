@@ -2,15 +2,11 @@
 
 What James does for lil red, in order. When a move is done, its row leaves this list: a submitted item moves to **Submitted**, and an item lil red is working on moves to **With lil red**.
 
-Generated from [`index.json`](index.json) by `render.py`; don't edit this file by hand. Updated 2026-12-06 13:28 UTC.
+Generated from [`index.json`](index.json) by `render.py`; don't edit this file by hand. Updated 2026-12-07 10:00 UTC.
 
 ## For you, in order
 
-| # | your move | item | issue | what it's for |
-|---|---|---|---|---|
-| 1 | **Submit**: `submit sorted-merge-arena-reuse` | [sorted-merge-arena-reuse](../prs/sorted-merge-arena-reuse.md) | [#31](https://github.com/JTCunning/ClickHouse/issues/31) | built: TimeSeries remote-write ingest -4.1% server CPU per sample (4/4 pairs), samples-table merges -8.2..-8.6%; PromQL reads unchanged |
-
-Order: review fixes to sync first (an upstream reviewer is waiting), then submits, then decisions, then builds. Within each, lil red's `priority` order. A move is a command for the `lil-red-outbox` skill; answer a decision on the item's issue.
+Nothing for you right now.
 
 ## With lil red: nothing for you
 
@@ -28,6 +24,7 @@ None.
 | [remote-write-arena](../prs/remote-write-arena.md) | PR 133485 | [#24](https://github.com/JTCunning/ClickHouse/issues/24) | built: remote-write CPU per sample -9.5..-9.9% (merges stopped, 10/20 labels, long values too), -3.8% with merges running; parse+destroy 12.9% -> 4.0% of server CPU |
 | [range-json-timestamp-text](../prs/range-json-timestamp-text.md) | PR 133886 | [#22](https://github.com/JTCunning/ClickHouse/issues/22) | built: /api/v1/query_range over 2,000 series -10.2% (m, step 15 s), rate() -5.3%, every-other-step -8.3%; skewed block and control flat; same bytes |
 | [sink-lazy-pipelines](../prs/sink-lazy-pipelines.md) | PR 134529 | [#27](https://github.com/JTCunning/ClickHouse/issues/27) | remote write with async insert stops building 4 unused inner INSERTs per request: server CPU per sample -6.6% at 1M series (your prototype run); grants as on master |
+| [sorted-merge-arena-reuse](../prs/sorted-merge-arena-reuse.md) | PR 138159 | [#31](https://github.com/JTCunning/ClickHouse/issues/31) | built: TimeSeries remote-write ingest -4.1% server CPU per sample (4/4 pairs), samples-table merges -8.2..-8.6%; PromQL reads unchanged |
 
 ## Dropped
 

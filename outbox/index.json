@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-06T13:28:42Z",
+  "updated": "2026-12-07T10:00:30Z",
   "repo": "JTCunning/ClickHouse",
   "research_branch": "lilred-research",
   "statuses": {
@@ -590,7 +590,7 @@
     {
       "slug": "sorted-merge-arena-reuse",
       "priority": 17,
-      "status": "ready-to-submit",
+      "status": "submitted",
       "title": "Reuse the arena of simple aggregate states across groups in merges",
       "branch": "lilred-perf-sorted-merge-arena-reuse",
       "summary": "built: TimeSeries remote-write ingest -4.1% server CPU per sample (4/4 pairs), samples-table merges -8.2..-8.6%; PromQL reads unchanged",
@@ -625,7 +625,9 @@
       "pr_text": "prs/sorted-merge-arena-reuse.md",
       "ab_plan": "ab-plans/sorted-merge-arena-reuse.md",
       "report": "reports/2026-12-06-sorted-merge-arena-reuse.md",
-      "results": "https://github.com/JTCunning/ClickHouse/issues/31#issuecomment-7458193569"
+      "results": "https://github.com/JTCunning/ClickHouse/issues/31#issuecomment-7458193569",
+      "upstream_pr": 138159,
+      "submitted_head": "aeb2c19de5e"
     }
   ]
 }
