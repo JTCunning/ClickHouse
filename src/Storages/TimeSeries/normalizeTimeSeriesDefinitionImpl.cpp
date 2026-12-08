@@ -1401,6 +1401,12 @@ namespace
                         if (partitioning_equals(expected_partition_by))
                             inner_engine.reset(inner_engine.partition_by);
                     }
+
+                    if (settings.hasBucketedTags())
+                    {
+                        expected_inner_settings.emplace("merge_selector_base", static_cast<UInt64>(10));
+                        expected_inner_settings.emplace("min_age_to_force_merge_seconds", static_cast<UInt64>(1800));
+                    }
                 }
                 else
                 {
@@ -1418,6 +1424,13 @@ namespace
                         inner_engine.reset(inner_engine.ttl_table);
 
                     expected_inner_settings.emplace("ttl_only_drop_parts", static_cast<UInt64>(1));
+                    if (settings.hasBucketedTags())
+                    {
+                        expected_inner_settings.emplace("merge_selector_base", static_cast<UInt64>(10));
+                        expected_inner_settings.emplace("min_age_to_force_merge_seconds", static_cast<UInt64>(900));
+                        expected_inner_settings.emplace("min_age_to_force_merge_on_partition_only", static_cast<UInt64>(1));
+                        expected_inner_settings.emplace("number_of_free_entries_in_pool_to_execute_optimize_entire_partition", static_cast<UInt64>(1));
+                    }
                 }
 
                 remove_settings(expected_inner_settings);
@@ -1454,9 +1467,12 @@ namespace
                     inner_engine.reset(inner_engine.order_by);
                 }
 
-                remove_settings({
+                std::unordered_map<std::string_view, Field> expected_tags_settings{
                     {"index_granularity", settings[TimeSeriesSetting::tags_index_granularity].value},
-                    {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}});
+                    {"allow_dimensions_outside_sorting_key", static_cast<UInt64>(1)}};
+                if (bucketed)
+                    expected_tags_settings.emplace("min_age_to_force_merge_seconds", static_cast<UInt64>(1800));
+                remove_settings(expected_tags_settings);
 
                 /// The partition key of a table with a row per time bucket is the `tags_partition_by` setting if set, otherwise the default one.
                 /// The tables of earlier versions were generated without a partition key.
@@ -2183,6 +2199,14 @@ namespace
                         /// Otherwise a declared partition key is kept; if there is none, the default one (one partition per month) is used.
                         set_partition_by(getDefaultSamplesPartitionKey());
                     }
+
+                    if (settings.hasBucketedTags() && is_merge_tree())
+                    {
+                        if (!has_engine_setting("merge_selector_base"))
+                            set_engine_setting("merge_selector_base", 10);
+                        if (!has_engine_setting("min_age_to_force_merge_seconds"))
+                            set_engine_setting("min_age_to_force_merge_seconds", 1800);
+                    }
                     break;
                 }
 
@@ -2192,6 +2216,18 @@ namespace
                 /// The table is partitioned by time, so `ttl_only_drop_parts` lets the TTL drop whole expired parts instead of rewriting them.
                 if (!has_engine_setting("ttl_only_drop_parts"))
                     set_engine_setting("ttl_only_drop_parts", 1);
+
+                if (settings.hasBucketedTags())
+                {
+                    if (!has_engine_setting("merge_selector_base"))
+                        set_engine_setting("merge_selector_base", 10);
+                    if (!has_engine_setting("min_age_to_force_merge_seconds"))
+                        set_engine_setting("min_age_to_force_merge_seconds", 900);
+                    if (!has_engine_setting("min_age_to_force_merge_on_partition_only"))
+                        set_engine_setting("min_age_to_force_merge_on_partition_only", 1);
+                    if (!has_engine_setting("number_of_free_entries_in_pool_to_execute_optimize_entire_partition"))
+                        set_engine_setting("number_of_free_entries_in_pool_to_execute_optimize_entire_partition", 1);
+                }
 
                 if (const auto & partition_by = settings[TimeSeriesSetting::recent_samples_partition_by].value)
                 {
@@ -2269,6 +2305,9 @@ namespace
                     /// as for the samples table: the tags of a month can be dropped together with its samples.
                     set_partition_by(getDefaultTagsPartitionKey());
                 }
+
+                if (settings.hasBucketedTags() && is_merge_tree() && !has_engine_setting("min_age_to_force_merge_seconds"))
+                    set_engine_setting("min_age_to_force_merge_seconds", 1800);
                 break;
             }
 
