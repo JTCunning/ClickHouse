@@ -22,6 +22,7 @@ SELECT extract(name, '^\\.inner_id\\.([^.]+)\\.') AS kind, engine_full
 FROM system.tables
 WHERE database = currentDatabase()
   AND name LIKE concat('.inner_id.%.', (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'ts_v13'))
+  AND kind IN ('recentsamples', 'samples', 'tags')
 ORDER BY kind
 FORMAT TSVRaw;
 

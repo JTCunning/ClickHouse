@@ -1447,7 +1447,7 @@ namespace
 
                 /// The generated sorting key contains `min_time` and `max_time` if they are stored in the tags table but not aggregated.
                 /// Version 0 tables were also generated with the short key regardless of these settings.
-                bool sorting_key_is_generated;
+                bool sorting_key_is_generated = false;
                 if (bucketed)
                     sorting_key_is_generated = sorting_key_equals("bucket, metric_name, id");
                 else

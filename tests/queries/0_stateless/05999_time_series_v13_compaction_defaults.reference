@@ -1,8 +1,7 @@
 -- v13 default inner engine settings
-metricfamilies	ReplacingMergeTree ORDER BY metric_family
-recentsamples	AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, \'UTC\'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, merge_selector_base = 10, min_age_to_force_merge_seconds = 900, min_age_to_force_merge_on_partition_only = 1, number_of_free_entries_in_pool_to_execute_optimize_entire_partition = 1
-samples	AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_age_to_force_merge_seconds = 1800
-tags	ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192, min_age_to_force_merge_seconds = 1800
+recentsamples	AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, merge_selector_base = 10, min_age_to_force_merge_seconds = 900, min_age_to_force_merge_on_partition_only = 1, number_of_free_entries_in_pool_to_execute_optimize_entire_partition = 1
+samples	AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_age_to_force_merge_seconds = 1800
+tags	ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS index_granularity = 8192, min_age_to_force_merge_seconds = 1800
 -- v12 does not get v13 compaction defaults
 metricfamilies	0	0
 recentsamples	0	0
@@ -10,9 +9,9 @@ samples	0	0
 tags	0	0
 timeranges	0	0
 -- explicit inner engine compaction settings are preserved
-recentsamples	AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, \'UTC\'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS merge_selector_base = 6, min_age_to_force_merge_seconds = 300, min_age_to_force_merge_on_partition_only = 0, number_of_free_entries_in_pool_to_execute_optimize_entire_partition = 4, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
-samples	AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) ORDER BY (id, bucket) SETTINGS merge_selector_base = 7, min_age_to_force_merge_seconds = 600, index_granularity = 256, index_granularity_bytes = 262144
-tags	ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS min_age_to_force_merge_seconds = 120, index_granularity = 8192
+recentsamples	AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS merge_selector_base = 6, min_age_to_force_merge_seconds = 300, min_age_to_force_merge_on_partition_only = 0, number_of_free_entries_in_pool_to_execute_optimize_entire_partition = 4, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+samples	AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS merge_selector_base = 7, min_age_to_force_merge_seconds = 600, index_granularity = 256, index_granularity_bytes = 262144
+tags	ReplacingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) PRIMARY KEY (bucket, metric_name) ORDER BY (bucket, metric_name, id) SETTINGS min_age_to_force_merge_seconds = 120, index_granularity = 8192
 -- CREATE AS downgrading v13 to v12 drops generated v13 compaction settings
 metricfamilies	0	0	0
 recentsamples	0	0	0
