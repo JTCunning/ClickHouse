@@ -1330,7 +1330,7 @@ SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_age_to_force_merge_seconds = 1800
 RECENT SAMPLES INNER COLUMNS
 (
     `id` Tuple(UInt64, LowCardinality(UUID)),
@@ -1343,7 +1343,7 @@ RECENT SAMPLES INNER COLUMNS
     CODEC `samples.value` (ALP, ZSTD(4)),
 )DOCS_MD" + histograms_codecs + R"DOCS_MD(
 )
-RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+RECENT SAMPLES INNER ENGINE = AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, merge_selector_base = 10, min_age_to_force_merge_seconds = 900, min_age_to_force_merge_on_partition_only = 0
 TAGS INNER COLUMNS
 (
     `id` Tuple(UInt64, LowCardinality(UUID)) DEFAULT tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags)))),
@@ -1351,7 +1351,7 @@ TAGS INNER COLUMNS
     `tags` Map(LowCardinality(String), String),
     INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000
 )
-TAGS INNER ENGINE = ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192
+TAGS INNER ENGINE = ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192, min_age_to_force_merge_seconds = 1800
 TIME RANGES INNER COLUMNS
 (
     `id` Tuple(UInt64, LowCardinality(UUID)),
@@ -1396,7 +1396,7 @@ CREATE TABLE default.`.inner_id.samples.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(toDateTime(bucket, 'UTC'))
 ORDER BY (id, bucket)
-SETTINGS index_granularity = 256, index_granularity_bytes = 262144
+SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_age_to_force_merge_seconds = 1800
 ```
 
 ```sql
@@ -1416,7 +1416,7 @@ ENGINE = AggregatingMergeTree
 PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC'), toIntervalHour(5))
 ORDER BY (id, bucket)
 TTL toDateTime(bucket) + toIntervalSecond(346500)
-SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, merge_selector_base = 10, min_age_to_force_merge_seconds = 900, min_age_to_force_merge_on_partition_only = 0
 ```
 
 ```sql
@@ -1430,7 +1430,7 @@ CREATE TABLE default.`.inner_id.tags.xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`
 ENGINE = ReplacingMergeTree
 PRIMARY KEY metric_name
 ORDER BY (metric_name, id)
-SETTINGS index_granularity = 8192
+SETTINGS index_granularity = 8192, min_age_to_force_merge_seconds = 1800
 ```
 
 ```sql

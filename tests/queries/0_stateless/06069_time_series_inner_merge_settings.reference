@@ -1,0 +1,31 @@
+-- v12 default inner engine settings
+recentsamples	AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, \'UTC\'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, merge_selector_base = 10, min_age_to_force_merge_seconds = 900, min_age_to_force_merge_on_partition_only = 0
+samples	AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_age_to_force_merge_seconds = 1800
+tags	ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192, min_age_to_force_merge_seconds = 1800
+-- v12 untouched inner tables
+metricfamilies	0	0	0
+timeranges	0	0	0
+-- v11 default inner engine settings
+recentsamples	AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, \'UTC\'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1, merge_selector_base = 10, min_age_to_force_merge_seconds = 900, min_age_to_force_merge_on_partition_only = 0
+samples	AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144, merge_selector_base = 10, min_age_to_force_merge_seconds = 1800
+tags	ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192, min_age_to_force_merge_seconds = 1800
+-- v10 does not get bucketed merge defaults
+metricfamilies	0	0	0
+recentsamples	0	0	0
+samples	0	0	0
+tags	0	0	0
+timeranges	0	0	0
+-- explicit inner engine merge settings are preserved
+recentsamples	AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, \'UTC\'), toIntervalHour(5)) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(346500) SETTINGS merge_selector_base = 6, min_age_to_force_merge_seconds = 300, min_age_to_force_merge_on_partition_only = 1, index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1
+samples	AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime(bucket, \'UTC\')) ORDER BY (id, bucket) SETTINGS merge_selector_base = 7, min_age_to_force_merge_seconds = 600, index_granularity = 256, index_granularity_bytes = 262144
+tags	ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS min_age_to_force_merge_seconds = 120, index_granularity = 8192
+-- CREATE AS downgrading v12 to v10 drops generated merge settings
+metricfamilies	0	0	0
+recentsamples	0	0	0
+samples	0	0	0
+tags	0	0	0
+timeranges	0	0	0
+-- CREATE AS downgrading custom v12 to v10 keeps explicit merge settings
+recentsamples	MergeTree PARTITION BY toStartOfInterval(toDateTime(timestamp, \'UTC\'), toIntervalHour(5)) ORDER BY (id, timestamp) TTL toDateTime(timestamp) + toIntervalSecond(345600) SETTINGS merge_selector_base = 6, min_age_to_force_merge_seconds = 300, min_age_to_force_merge_on_partition_only = 1, index_granularity = 8192, ttl_only_drop_parts = 1
+samples	MergeTree ORDER BY (id, timestamp) SETTINGS merge_selector_base = 7, min_age_to_force_merge_seconds = 600, index_granularity = 32768
+tags	ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS min_age_to_force_merge_seconds = 120, index_granularity = 8192
