@@ -1,0 +1,8 @@
+16c16
+< Nullable(Tuple(b LowCardinality(UInt32))), Nullable(size = 1, Tuple(size = 1, LowCardinality(size = 1, UInt8(size = 1))), UInt8(size = 1))
+---
+> Nullable(Tuple(b LowCardinality(UInt32))), Nullable(size = 1, Tuple(size = 1, LowCardinality(size = 1, UInt8(size = 1), Unique(size = 1, UInt32(size = 1)))), UInt8(size = 1))
+18c18
+< 0	Nullable(Tuple(b LowCardinality(UInt32))), Nullable(size = 1, Tuple(size = 1, LowCardinality(size = 1, UInt8(size = 1))), UInt8(size = 1))
+---
+> 0	Nullable(Tuple(b LowCardinality(UInt32))), Nullable(size = 1, Tuple(size = 1, LowCardinality(size = 1, UInt8(size = 1), Unique(size = 1, UInt32(size = 1)))), UInt8(size = 1))

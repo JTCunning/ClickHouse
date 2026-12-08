@@ -1,0 +1,18 @@
+round 1/11 done
+round 2/11 done
+round 3/11 done
+round 4/11 done
+round 5/11 done
+round 6/11 done
+round 7/11 done
+round 8/11 done
+round 9/11 done
+round 10/11 done
+round 11/11 done
+| Case | A median s | A min-max | B median s | B min-max | B vs A | paired rounds B<A | results equal |
+|---|---|---|---|---|---|---|---|
+| merge_samples | 0.355 | 0.342-0.391 | 0.350 | 0.336-0.373 | -1.4% | 9/11 | True |
+| merge_tags | 0.226 | 0.220-0.264 | 0.220 | 0.210-0.229 | -2.7% | 9/11 | True |
+| read_uniq | 0.029 | 0.028-0.031 | 0.029 | 0.028-0.031 | +0.0% | 2/11 | True |
+| read_group_by | 0.004 | 0.003-0.004 | 0.004 | 0.004-0.004 | +0.0% | 0/11 | True |
+| read_map_filter | 0.017 | 0.016-0.035 | 0.017 | 0.016-0.022 | +0.0% | 1/11 | True |
