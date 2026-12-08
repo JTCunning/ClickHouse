@@ -1,0 +1,14 @@
+lc@9001 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 recentsamples  rows=0 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 samples        rows=200000 parts=1 id_compressed=3.18MiB id_uncompressed=4.97MiB
+lc@9001 tags           rows=200000 parts=1 id_compressed=3.17MiB id_uncompressed=4.96MiB
+lc@9001 timeranges     rows=200000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 recentsamples  rows=0 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 samples        rows=200000 parts=1 id_compressed=3.07MiB id_uncompressed=4.58MiB
+plain@9002 tags           rows=200000 parts=1 id_compressed=3.07MiB id_uncompressed=4.58MiB
+plain@9002 timeranges     rows=200000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+promql_tags_transform#1: same_result=True; median per server 0.131 sec. 0.113 sec.; Difference at 99.5% confidence: mean difference is 0.019438039873520968, but confidence interval is 0.005024120495759583
+promql_tags_transform#2: same_result=True; median per server 0.072 sec. 0.070 sec.; No difference proven at 99.5% confidence
+promql_tags_transform#3: same_result=True; median per server 0.233 sec. 0.233 sec.; No difference proven at 99.5% confidence
+rc=0

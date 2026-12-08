@@ -1,0 +1,27 @@
+own: narrow selector (1 series), instant
+SELECT count(), sum(value) FROM prometheusQuery(ts, 'metric_0{pod="pod-5"}', 1796727600)
+PORTS=['9001', '9004'] VARIANTS=['lc', 'lc'] MAX_THREADS=16 MERGED=True same_result=True
+
+Loaded 1 queries.
+
+Queries executed: 40 (100%).
+
+127.0.0.1:9001, queries: 20, QPS: 25.786, RPS: 2118812.020, MiB/s: 88.399, result RPS: 25.786, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 20, QPS: 25.786, RPS: 2118812.020, MiB/s: 88.399, result RPS: 25.786, result MiB/s: 0.000.
+
+0%		0.015 sec.	0.015 sec.	
+10%		0.015 sec.	0.015 sec.	
+20%		0.016 sec.	0.016 sec.	
+30%		0.016 sec.	0.016 sec.	
+40%		0.016 sec.	0.016 sec.	
+50%		0.016 sec.	0.016 sec.	
+60%		0.016 sec.	0.016 sec.	
+70%		0.016 sec.	0.016 sec.	
+80%		0.016 sec.	0.016 sec.	
+90%		0.017 sec.	0.017 sec.	
+95%		0.017 sec.	0.018 sec.	
+99%		0.018 sec.	0.018 sec.	
+99.9%		0.018 sec.	0.018 sec.	
+99.99%		0.018 sec.	0.018 sec.	
+
+No difference proven at 99.5% confidence

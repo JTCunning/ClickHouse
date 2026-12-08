@@ -1,0 +1,35 @@
+filled ts: 150000 series (100000 in metric_0) x 480 samples, T_END=1796726700, 34 s, merged=True
+lc@9001 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 recentsamples  rows=2400000 parts=2 id_compressed=6.00MiB id_uncompressed=27.55MiB
+lc@9001 samples        rows=750000 parts=1 id_compressed=2.93MiB id_uncompressed=9.49MiB
+lc@9001 tags           rows=150000 parts=1 id_compressed=2.38MiB id_uncompressed=3.72MiB
+lc@9001 timeranges     rows=150000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 recentsamples  rows=2400000 parts=2 id_compressed=5.67MiB id_uncompressed=54.93MiB
+plain@9002 samples        rows=750000 parts=1 id_compressed=2.81MiB id_uncompressed=17.17MiB
+plain@9002 tags           rows=150000 parts=1 id_compressed=2.30MiB id_uncompressed=3.43MiB
+plain@9002 timeranges     rows=150000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 recentsamples  rows=2400000 parts=2 id_compressed=6.00MiB id_uncompressed=27.55MiB
+lc@9001 samples        rows=750000 parts=1 id_compressed=2.93MiB id_uncompressed=9.49MiB
+lc@9001 tags           rows=150000 parts=1 id_compressed=2.38MiB id_uncompressed=3.72MiB
+lc@9001 timeranges     rows=150000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 recentsamples  rows=2400000 parts=2 id_compressed=5.67MiB id_uncompressed=54.93MiB
+plain@9002 samples        rows=750000 parts=1 id_compressed=2.81MiB id_uncompressed=17.17MiB
+plain@9002 tags           rows=150000 parts=1 id_compressed=2.30MiB id_uncompressed=3.43MiB
+plain@9002 timeranges     rows=150000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+own: selector wide (100k series), instant: same_result=True; median per server 0.137 sec. 0.135 sec.; No difference proven at 99.5% confidence
+own: sum(rate(metric_0[5m])), instant: same_result=True; median per server 0.111 sec. 0.108 sec.; No difference proven at 99.5% confidence
+own: sum by (job) (rate[5m]), 4h range step 60: same_result=True; median per server 0.600 sec. 0.603 sec.; No difference proven at 99.5% confidence
+own: rate[5m] per series, 1h range step 60: same_result=True; median per server 0.217 sec. 0.220 sec.; No difference proven at 99.5% confidence
+own: narrow selector (1 series), instant: same_result=True; median per server 0.016 sec. 0.014 sec.; No difference proven at 99.5% confidence
+own: narrow metric (~1k series), sum(rate): same_result=True; median per server 0.019 sec. 0.018 sec.; No difference proven at 99.5% confidence
+own: label filter (10% of metric_0), sum(rate): same_result=True; median per server 0.057 sec. 0.053 sec.; Difference at 99.5% confidence: mean difference is 0.004670780749373438, but confidence interval is 0.002661827913316799
+own: timeSeriesSelector raw scan 4h: same_result=True; median per server 0.110 sec. 0.105 sec.; No difference proven at 99.5% confidence
+own: x + x (two selectors join on group): same_result=True; median per server 0.182 sec. 0.178 sec.; No difference proven at 99.5% confidence
+
+real	1m43.438s
+user	0m2.274s
+sys	0m1.682s
+rc=0

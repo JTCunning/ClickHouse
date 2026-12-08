@@ -1,0 +1,115 @@
+own: sum(rate(metric_0[5m])), instant
+SELECT * FROM prometheusQuery(ts, 'sum(rate(metric_0[5m]))', 1796727600)
+PORTS=['9001', '9004'] VARIANTS=['lc', 'lc'] MAX_THREADS=16 MERGED=True same_result=True
+
+Loaded 1 queries.
+
+Queries executed: 8 (20%).
+
+127.0.0.1:9001, queries: 6, QPS: 5.820, RPS: 3617130.182, MiB/s: 1270.257, result RPS: 5.820, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 2, QPS: 1.940, RPS: 1205710.061, MiB/s: 423.423, result RPS: 1.940, result MiB/s: 0.000.
+
+0%		0.112 sec.	0.117 sec.	
+10%		0.114 sec.	0.117 sec.	
+20%		0.114 sec.	0.117 sec.	
+30%		0.114 sec.	0.117 sec.	
+40%		0.114 sec.	0.117 sec.	
+50%		0.115 sec.	0.120 sec.	
+60%		0.115 sec.	0.120 sec.	
+70%		0.115 sec.	0.120 sec.	
+80%		0.115 sec.	0.120 sec.	
+90%		0.119 sec.	0.120 sec.	
+95%		0.119 sec.	0.120 sec.	
+99%		0.119 sec.	0.120 sec.	
+99.9%		0.119 sec.	0.120 sec.	
+99.99%		0.119 sec.	0.120 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 16 (40%).
+
+127.0.0.1:9001, queries: 6, QPS: 5.678, RPS: 3528624.427, MiB/s: 1239.170, result RPS: 5.678, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 2, QPS: 1.893, RPS: 1176208.142, MiB/s: 413.055, result RPS: 1.893, result MiB/s: 0.000.
+
+0%		0.110 sec.	0.110 sec.	
+10%		0.111 sec.	0.110 sec.	
+20%		0.111 sec.	0.110 sec.	
+30%		0.114 sec.	0.110 sec.	
+40%		0.114 sec.	0.110 sec.	
+50%		0.115 sec.	0.127 sec.	
+60%		0.115 sec.	0.127 sec.	
+70%		0.116 sec.	0.127 sec.	
+80%		0.116 sec.	0.127 sec.	
+90%		0.119 sec.	0.127 sec.	
+95%		0.119 sec.	0.127 sec.	
+99%		0.119 sec.	0.127 sec.	
+99.9%		0.119 sec.	0.127 sec.	
+99.99%		0.119 sec.	0.127 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 24 (60%).
+
+127.0.0.1:9001, queries: 6, QPS: 5.375, RPS: 3340237.843, MiB/s: 1173.029, result RPS: 5.375, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 2, QPS: 1.792, RPS: 1113412.614, MiB/s: 391.006, result RPS: 1.792, result MiB/s: 0.000.
+
+0%		0.109 sec.	0.112 sec.	
+10%		0.109 sec.	0.112 sec.	
+20%		0.109 sec.	0.112 sec.	
+30%		0.109 sec.	0.112 sec.	
+40%		0.109 sec.	0.112 sec.	
+50%		0.111 sec.	0.121 sec.	
+60%		0.111 sec.	0.121 sec.	
+70%		0.112 sec.	0.121 sec.	
+80%		0.112 sec.	0.121 sec.	
+90%		0.112 sec.	0.121 sec.	
+95%		0.112 sec.	0.121 sec.	
+99%		0.112 sec.	0.121 sec.	
+99.9%		0.112 sec.	0.121 sec.	
+99.99%		0.112 sec.	0.121 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 32 (80%).
+
+127.0.0.1:9001, queries: 6, QPS: 5.814, RPS: 3613343.128, MiB/s: 1268.929, result RPS: 5.814, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 2, QPS: 1.938, RPS: 1204447.709, MiB/s: 422.974, result RPS: 1.938, result MiB/s: 0.000.
+
+0%		0.112 sec.	0.117 sec.	
+10%		0.113 sec.	0.117 sec.	
+20%		0.113 sec.	0.117 sec.	
+30%		0.114 sec.	0.117 sec.	
+40%		0.114 sec.	0.117 sec.	
+50%		0.116 sec.	0.121 sec.	
+60%		0.116 sec.	0.121 sec.	
+70%		0.116 sec.	0.121 sec.	
+80%		0.116 sec.	0.121 sec.	
+90%		0.120 sec.	0.121 sec.	
+95%		0.120 sec.	0.121 sec.	
+99%		0.120 sec.	0.121 sec.	
+99.9%		0.120 sec.	0.121 sec.	
+99.99%		0.120 sec.	0.121 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 40 (100%).
+
+127.0.0.1:9001, queries: 26, QPS: 4.782, RPS: 2971619.943, MiB/s: 1043.569, result RPS: 4.782, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 14, QPS: 2.575, RPS: 1600103.046, MiB/s: 561.921, result RPS: 2.575, result MiB/s: 0.000.
+
+0%		0.109 sec.	0.110 sec.	
+10%		0.110 sec.	0.111 sec.	
+20%		0.111 sec.	0.112 sec.	
+30%		0.112 sec.	0.113 sec.	
+40%		0.113 sec.	0.113 sec.	
+50%		0.114 sec.	0.116 sec.	
+60%		0.115 sec.	0.117 sec.	
+70%		0.116 sec.	0.117 sec.	
+80%		0.116 sec.	0.120 sec.	
+90%		0.119 sec.	0.121 sec.	
+95%		0.119 sec.	0.121 sec.	
+99%		0.120 sec.	0.127 sec.	
+99.9%		0.120 sec.	0.127 sec.	
+99.99%		0.120 sec.	0.127 sec.	
+
+No difference proven at 99.5% confidence

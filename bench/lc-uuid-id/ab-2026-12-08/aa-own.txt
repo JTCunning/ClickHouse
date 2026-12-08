@@ -1,0 +1,21 @@
+filled ts: 150000 series (100000 in metric_0) x 480 samples, T_END=1796727600, 33 s, merged=True
+lc@9001 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 recentsamples  rows=2400000 parts=2 id_compressed=6.02MiB id_uncompressed=27.55MiB
+lc@9001 samples        rows=600000 parts=1 id_compressed=2.91MiB id_uncompressed=8.07MiB
+lc@9001 tags           rows=150000 parts=1 id_compressed=2.38MiB id_uncompressed=3.72MiB
+lc@9001 timeranges     rows=150000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9004 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9004 recentsamples  rows=2400000 parts=2 id_compressed=6.02MiB id_uncompressed=27.55MiB
+lc@9004 samples        rows=600000 parts=1 id_compressed=2.91MiB id_uncompressed=8.07MiB
+lc@9004 tags           rows=150000 parts=1 id_compressed=2.38MiB id_uncompressed=3.72MiB
+lc@9004 timeranges     rows=150000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+own: selector wide (100k series), instant: same_result=True; median per server 0.145 sec. 0.146 sec.; No difference proven at 99.5% confidence
+own: sum(rate(metric_0[5m])), instant: same_result=True; median per server 0.114 sec. 0.116 sec.; No difference proven at 99.5% confidence
+own: sum by (job) (rate[5m]), 4h range step 60: same_result=True; median per server 0.532 sec. 0.539 sec.; No difference proven at 99.5% confidence
+own: rate[5m] per series, 1h range step 60: same_result=True; median per server 0.225 sec. 0.220 sec.; No difference proven at 99.5% confidence
+own: narrow selector (1 series), instant: same_result=True; median per server 0.016 sec. 0.016 sec.; No difference proven at 99.5% confidence
+own: narrow metric (~1k series), sum(rate): same_result=True; median per server 0.019 sec. 0.019 sec.; No difference proven at 99.5% confidence
+own: label filter (10% of metric_0), sum(rate): same_result=True; median per server 0.060 sec. 0.062 sec.; No difference proven at 99.5% confidence
+own: timeSeriesSelector raw scan 4h: same_result=True; median per server 0.104 sec. 0.102 sec.; No difference proven at 99.5% confidence
+own: x + x (two selectors join on group): same_result=True; median per server 0.191 sec. 0.192 sec.; No difference proven at 99.5% confidence
+rc=0

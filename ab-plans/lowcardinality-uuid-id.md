@@ -95,3 +95,52 @@ Predictions for B (plain) against A (LowCardinality), at 16 threads. The report'
 - [ ] ingest T5, T6 with `SETTLE=1`
 - [ ] save the raw outputs under `bench/lc-uuid-id/ab-<date>/`; stop every server
 - [ ] update the report verdict and header, and this row of the backlog
+
+## Results (local build, 2026-12-08), part 1: reads
+
+- **Commits:** one binary for every server: base build `9b43b39f3f15` (master of 2026-12-06, 26.12.1). The default is still `Tuple(UInt64, LowCardinality(UUID))` at table version 12 (`SHOW CREATE` on this build); upstream PR 110084 (`UUID2`) is still open. B's `TAGS INNER COLUMNS (id Tuple(UInt64, UUID))` reaches all four inner tables (checked in `system.columns`).
+- **Machine:** 16 vCPU Xeon (VM), 31 GiB, clang 23, non-LTO build. Heavy-work lock held; nothing else ran. The base's A/A floor (`aa_noise`): nothing significant, max |change| 0.6% on `promql_selector_pk_range` (RUNS=13).
+- **Method, normal use:** James's `timeseries-ab-bench` (main `e870395`), `run --mode read`, profile `fleet-k8s` at `standard` (1,058,676 live series, 21.2M samples, 6 clusters). A = `--create-a` with the default id, B = `--create-b` with the plain id, `--allow-layout-diff` (parity compares the PromQL results, since the id bytes differ). 10 runs per arm, active (during paced remote-write ingest with live merges) and settled (merges stopped, the same parts on both arms, strict result parity), core halves swapped. Dry run first (`compact-smoke` at `smoke`, 2 runs): every gate passed. The suite's query text stays out of this file (James's bench repo is private); the full report is in the bench's run `tsab-20261208T101342Z-9b43b39f` on lil red's host.
+- **Method, kit:** `bench/lc-uuid-id/ab/` on two servers (12 GB each), `clickhouse benchmark` interleaved, 99.5% confidence, `MERGED=1`. T1 at 100 iterations at `MAX_THREADS` 16, 4 and 2; T4 at 16; own cases at report size (`fill-own 150000 100000 480`) at 200 iterations. A/A pass (A vs A2, both default id, same fill, `own 40`): 0 of 9 cases "difference proven". Raw output: `bench/lc-uuid-id/ab-2026-12-08/` (the per-case files hold the last pass of each case: T1 at 2 threads, own cases from the A/A pass; the summary files hold every pass).
+
+Normal use (bench, settled; Mann-Whitney, Holm-corrected; significant = p < 0.05 and |change| ≥ 2%):
+
+| Query (shape) | Default id ms | Plain id ms | Change | Significant |
+|---|---:|---:|---:|---|
+| control: scalar literal | 3.23 | 3.20 | −1.1% | no |
+| control: `count(up{…})` in one cluster | 19.16 | 18.62 | −2.8% | no |
+| control: one-cluster memory ratio, range query | 35.73 | 35.04 | −1.9% | no |
+| 18 recording rules, alerts, `query_range` and metadata-API queries | | | −4.7% … +2.5% | none |
+| alert: `min_over_time` over a metric-name regex selector (`{__name__=~"…"}` plus a label regex), `min by` 10 labels | 42.51 | 34.25 | **−19.4%** (CPU 126 → 71 ms) | yes, p < 0.0001 |
+| alert: two `sum by` 9 labels of `rate` over metric-name regex selectors, joined by `or` | 61.89 | 47.58 | **−23.1%** (CPU 198 → 100 ms) | yes, p = 0.0001 |
+
+Effect line: settled targets geomean 1.037x (−3.56%, A/A spread 4.74%, within A/A noise), 2 faster, 0 slower of 22; active targets geomean 1.063x (−5.96%), 0 faster, 0 slower of 22 after Holm. The metadata API (`/api/v1/labels`, `/api/v1/label/…/values`) is flat in wall time (1.2 s on both) with 5–10% less CPU on B.
+
+In-tree and own cases (kit; "yes" = difference proven at 99.5%):
+
+| Case | Query | Threads | Default id ms | Plain id ms | Change | Proven |
+|---|---|---:|---:|---:|---:|---|
+| T1 | `pkr_metric` | 16 | 220 | 216 | −1.8% | no |
+| T1 | `sum(pkr_metric{dc=~".*"})` | 16 | 214 | 208 | −2.8% | no |
+| T1 | `sum(rate(pkr_metric[30m]))` | 16 | 224 | 217 | −3.1% | no |
+| T1 | `sum(pkr_metric{dc="0"})` | 16 | 107 | 103 | −3.7% | no |
+| T1 | the same four | 4 | 238 / 234 / 255 / 111 | 227 / 225 / 231 / 105 | −4.6 / −3.8 / −9.4 / −5.4% | yes, all |
+| T1 | the same four | 2 | 270 / 268 / 312 / 122 | 249 / 246 / 266 / 113 | −7.8 / −8.2 / −14.7 / −7.4% | yes, all |
+| T2 | `metric_0{pod="pod-5"}` (one series), instant | 16 | 16 | 14 | about −13% | yes |
+| T3 | `sum(rate(metric_7[5m]))` (~1k series) | 16 | 19 | 19 | 0% | no |
+| T4 | `sum by() (foo)` (`max_threads = 1` in the XML) | 1 | 131 | 113 | −13.7% | yes |
+| T4 | `sum by (namespace) (foo)` | 16 | 72 | 70 | −2.8% | no |
+| T4 | `foo / on(pod) bar` | 16 | 233 | 233 | 0% | no |
+| G1 | `metric_0` instant (100k series) | 16 | 135 | 134 | −0.7% | no |
+| G1 | `sum(rate(metric_0[5m]))` | 16 | 110 | 110 | 0% | no |
+| G1 | `sum by (job) (rate(metric_0[5m]))`, 4 h range, step 60 | 16 | 638 | 619 | −3.0% | no |
+| G1 | `rate(metric_0[5m])`, 1 h range | 16 | 232 | 231 | −0.4% | no |
+| G1 | `timeSeriesSelector` raw scan, 4 h | 16 | 107 | 105 | −1.9% | no |
+| G1 | `metric_0 + metric_0` | 16 | 186 | 181 | −2.7% | yes |
+| G2 | `sum(rate(metric_0{job="job3"}[5m]))` (10%) | 16 | 59 | 54 | −8.5% | yes |
+
+T7 disk, report size, id column compressed (uncompressed): recent samples 6.00 → 5.67 MiB (27.6 → 54.9), samples 2.93 → 2.81 MiB (9.5 → 17.2), tags 2.38 → 2.30 MiB (3.7 → 3.4); pk_range data: samples 0.44 → 0.36 MiB (1.30 → 0.92). Same rows and parts on both servers.
+
+**Verdict against the pass rule (reads only): fail on T1.** The four pk_range queries are 2–4% faster at 16 threads and not significant, against "≥ 20% faster, significant". The gap grows as the stream count drops (−4..−9% at 4 threads, −7..−15% at 2), so the dictionary cost is real but per stream, and 16 streams hide most of it in wall time: the plan's fail branch "T1 under 10% at 16 threads". T2 passes (about −13%), T4 passes on one of three, T3 fails (flat). No guard is slower; G1/G2 are flat or faster. T7 passes. New, not in the plan: the two normal-use alert rules that select metrics by name regex run 19–23% faster on the plain id, with half the CPU; everything else in the suite is flat. The cause is not traced yet (UNCONFIRMED: the id set or join of a name-regex selector).
+**Not run yet (part 2, next backlog day):** T5/T6 ingest (the bench's write cells, about an hour), E1 memory at the wide size, E2 (single dictionary per part), E3 (`MERGED=0`), G3–G6, the realistic and wide sizes, and a `trace_log` profile of the name-regex alerts.
+**Against the 2 vCPU numbers:** pk_range LC/plain was 1.52–1.75 at `max_threads` 2 (2026-11-01) and 1.27–1.59 in the 2026-11-14 smoke; here it is 1.02–1.04 at 16 threads and 1.08–1.17 at 2 threads on 16 vCPU. Most of the old gap was the small host.

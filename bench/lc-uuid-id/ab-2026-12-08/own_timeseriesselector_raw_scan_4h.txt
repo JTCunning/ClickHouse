@@ -1,0 +1,115 @@
+own: timeSeriesSelector raw scan 4h
+SELECT count(), sum(value) FROM timeSeriesSelector(ts, 'metric_0', 1796713500, 1796727600, 'timestamp_and_value')
+PORTS=['9001', '9004'] VARIANTS=['lc', 'lc'] MAX_THREADS=16 MERGED=True same_result=True
+
+Loaded 1 queries.
+
+Queries executed: 9 (22.5%).
+
+127.0.0.1:9001, queries: 3, QPS: 2.964, RPS: 5398869.754, MiB/s: 2417.577, result RPS: 2.964, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 6, QPS: 5.927, RPS: 10797739.509, MiB/s: 4835.154, result RPS: 5.927, result MiB/s: 0.000.
+
+0%		0.102 sec.	0.100 sec.	
+10%		0.102 sec.	0.101 sec.	
+20%		0.102 sec.	0.101 sec.	
+30%		0.105 sec.	0.104 sec.	
+40%		0.105 sec.	0.104 sec.	
+50%		0.105 sec.	0.105 sec.	
+60%		0.105 sec.	0.105 sec.	
+70%		0.105 sec.	0.105 sec.	
+80%		0.107 sec.	0.105 sec.	
+90%		0.107 sec.	0.116 sec.	
+95%		0.107 sec.	0.116 sec.	
+99%		0.107 sec.	0.116 sec.	
+99.9%		0.107 sec.	0.116 sec.	
+99.99%		0.107 sec.	0.116 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 18 (45%).
+
+127.0.0.1:9001, queries: 5, QPS: 4.640, RPS: 8452153.222, MiB/s: 3784.813, result RPS: 4.640, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 4, QPS: 3.712, RPS: 6761722.578, MiB/s: 3027.853, result RPS: 3.712, result MiB/s: 0.000.
+
+0%		0.103 sec.	0.100 sec.	
+10%		0.103 sec.	0.100 sec.	
+20%		0.104 sec.	0.103 sec.	
+30%		0.104 sec.	0.103 sec.	
+40%		0.107 sec.	0.103 sec.	
+50%		0.107 sec.	0.120 sec.	
+60%		0.107 sec.	0.120 sec.	
+70%		0.119 sec.	0.120 sec.	
+80%		0.119 sec.	0.120 sec.	
+90%		0.120 sec.	0.120 sec.	
+95%		0.120 sec.	0.120 sec.	
+99%		0.120 sec.	0.120 sec.	
+99.9%		0.120 sec.	0.120 sec.	
+99.99%		0.120 sec.	0.120 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 27 (67.5%).
+
+127.0.0.1:9001, queries: 1, QPS: 0.965, RPS: 1757597.344, MiB/s: 787.039, result RPS: 0.965, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 8, QPS: 7.718, RPS: 14060778.748, MiB/s: 6296.319, result RPS: 7.718, result MiB/s: 0.000.
+
+0%		0.098 sec.	0.097 sec.	
+10%		0.098 sec.	0.097 sec.	
+20%		0.098 sec.	0.097 sec.	
+30%		0.098 sec.	0.099 sec.	
+40%		0.098 sec.	0.099 sec.	
+50%		0.098 sec.	0.100 sec.	
+60%		0.098 sec.	0.100 sec.	
+70%		0.098 sec.	0.100 sec.	
+80%		0.098 sec.	0.102 sec.	
+90%		0.098 sec.	0.102 sec.	
+95%		0.098 sec.	0.103 sec.	
+99%		0.098 sec.	0.103 sec.	
+99.9%		0.098 sec.	0.103 sec.	
+99.99%		0.098 sec.	0.103 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 36 (90%).
+
+127.0.0.1:9001, queries: 8, QPS: 7.734, RPS: 14089304.045, MiB/s: 6309.089, result RPS: 7.734, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 1, QPS: 0.967, RPS: 1761163.006, MiB/s: 788.637, result RPS: 0.967, result MiB/s: 0.000.
+
+0%		0.098 sec.	0.100 sec.	
+10%		0.101 sec.	0.100 sec.	
+20%		0.101 sec.	0.100 sec.	
+30%		0.101 sec.	0.100 sec.	
+40%		0.103 sec.	0.100 sec.	
+50%		0.104 sec.	0.100 sec.	
+60%		0.104 sec.	0.100 sec.	
+70%		0.104 sec.	0.100 sec.	
+80%		0.105 sec.	0.100 sec.	
+90%		0.105 sec.	0.100 sec.	
+95%		0.107 sec.	0.100 sec.	
+99%		0.107 sec.	0.100 sec.	
+99.9%		0.107 sec.	0.100 sec.	
+99.99%		0.107 sec.	0.100 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 40 (100%).
+
+127.0.0.1:9001, queries: 18, QPS: 3.799, RPS: 6921761.039, MiB/s: 3099.515, result RPS: 3.799, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 22, QPS: 4.644, RPS: 8459930.159, MiB/s: 3788.298, result RPS: 4.644, result MiB/s: 0.000.
+
+0%		0.098 sec.	0.097 sec.	
+10%		0.101 sec.	0.099 sec.	
+20%		0.101 sec.	0.100 sec.	
+30%		0.103 sec.	0.100 sec.	
+40%		0.103 sec.	0.100 sec.	
+50%		0.104 sec.	0.102 sec.	
+60%		0.104 sec.	0.103 sec.	
+70%		0.105 sec.	0.105 sec.	
+80%		0.107 sec.	0.107 sec.	
+90%		0.107 sec.	0.116 sec.	
+95%		0.119 sec.	0.120 sec.	
+99%		0.120 sec.	0.120 sec.	
+99.9%		0.120 sec.	0.120 sec.	
+99.99%		0.120 sec.	0.120 sec.	
+
+No difference proven at 99.5% confidence

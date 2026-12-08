@@ -1,0 +1,269 @@
+promql_selector_pk_range#4
+SELECT * FROM prometheusQuery('promql_pk_range_ts', 'sum(pkr_metric{dc="0"})', 1003830) FORMAT Null
+PORTS=['9001', '9002'] VARIANTS=['lc', 'plain'] MAX_THREADS=2 MERGED=True same_result=True
+
+Loaded 1 queries.
+
+Queries executed: 8 (8%).
+
+127.0.0.1:9001, queries: 6, QPS: 5.716, RPS: 257217.257, MiB/s: 71.165, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 2, QPS: 1.905, RPS: 85739.086, MiB/s: 23.638, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.122 sec.	0.114 sec.	
+10%		0.124 sec.	0.114 sec.	
+20%		0.124 sec.	0.114 sec.	
+30%		0.128 sec.	0.114 sec.	
+40%		0.128 sec.	0.114 sec.	
+50%		0.129 sec.	0.156 sec.	
+60%		0.129 sec.	0.156 sec.	
+70%		0.129 sec.	0.156 sec.	
+80%		0.129 sec.	0.156 sec.	
+90%		0.136 sec.	0.156 sec.	
+95%		0.136 sec.	0.156 sec.	
+99%		0.136 sec.	0.156 sec.	
+99.9%		0.136 sec.	0.156 sec.	
+99.99%		0.136 sec.	0.156 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 17 (17%).
+
+127.0.0.1:9001, queries: 4, QPS: 3.750, RPS: 168743.506, MiB/s: 46.687, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 5, QPS: 4.687, RPS: 210929.383, MiB/s: 58.152, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.119 sec.	0.111 sec.	
+10%		0.119 sec.	0.111 sec.	
+20%		0.120 sec.	0.111 sec.	
+30%		0.120 sec.	0.111 sec.	
+40%		0.120 sec.	0.112 sec.	
+50%		0.122 sec.	0.112 sec.	
+60%		0.122 sec.	0.112 sec.	
+70%		0.122 sec.	0.116 sec.	
+80%		0.122 sec.	0.116 sec.	
+90%		0.124 sec.	0.121 sec.	
+95%		0.124 sec.	0.121 sec.	
+99%		0.124 sec.	0.121 sec.	
+99.9%		0.124 sec.	0.121 sec.	
+99.99%		0.124 sec.	0.121 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 26 (26%).
+
+127.0.0.1:9001, queries: 2, QPS: 1.903, RPS: 85652.219, MiB/s: 23.698, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 7, QPS: 6.662, RPS: 299782.768, MiB/s: 82.649, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.120 sec.	0.111 sec.	
+10%		0.120 sec.	0.112 sec.	
+20%		0.120 sec.	0.112 sec.	
+30%		0.120 sec.	0.113 sec.	
+40%		0.120 sec.	0.113 sec.	
+50%		0.122 sec.	0.114 sec.	
+60%		0.122 sec.	0.114 sec.	
+70%		0.122 sec.	0.114 sec.	
+80%		0.122 sec.	0.114 sec.	
+90%		0.122 sec.	0.114 sec.	
+95%		0.122 sec.	0.119 sec.	
+99%		0.122 sec.	0.119 sec.	
+99.9%		0.122 sec.	0.119 sec.	
+99.99%		0.122 sec.	0.119 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 35 (35%).
+
+127.0.0.1:9001, queries: 6, QPS: 5.481, RPS: 246640.254, MiB/s: 68.238, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 3, QPS: 2.740, RPS: 123320.127, MiB/s: 33.999, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.120 sec.	0.113 sec.	
+10%		0.121 sec.	0.113 sec.	
+20%		0.121 sec.	0.113 sec.	
+30%		0.122 sec.	0.115 sec.	
+40%		0.122 sec.	0.115 sec.	
+50%		0.125 sec.	0.115 sec.	
+60%		0.125 sec.	0.115 sec.	
+70%		0.126 sec.	0.115 sec.	
+80%		0.126 sec.	0.116 sec.	
+90%		0.128 sec.	0.116 sec.	
+95%		0.128 sec.	0.116 sec.	
+99%		0.128 sec.	0.116 sec.	
+99.9%		0.128 sec.	0.116 sec.	
+99.99%		0.128 sec.	0.116 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 44 (44%).
+
+127.0.0.1:9001, queries: 5, QPS: 4.691, RPS: 211101.174, MiB/s: 58.406, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 4, QPS: 3.753, RPS: 168880.939, MiB/s: 46.560, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.119 sec.	0.112 sec.	
+10%		0.119 sec.	0.112 sec.	
+20%		0.120 sec.	0.112 sec.	
+30%		0.120 sec.	0.112 sec.	
+40%		0.120 sec.	0.112 sec.	
+50%		0.120 sec.	0.112 sec.	
+60%		0.120 sec.	0.112 sec.	
+70%		0.122 sec.	0.112 sec.	
+80%		0.122 sec.	0.112 sec.	
+90%		0.125 sec.	0.115 sec.	
+95%		0.125 sec.	0.115 sec.	
+99%		0.125 sec.	0.115 sec.	
+99.9%		0.125 sec.	0.115 sec.	
+99.99%		0.125 sec.	0.115 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.007747823515527927, but confidence interval is 0.007225210308456724
+
+Queries executed: 53 (53%).
+
+127.0.0.1:9001, queries: 5, QPS: 4.727, RPS: 212698.076, MiB/s: 58.848, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 4, QPS: 3.781, RPS: 170158.461, MiB/s: 46.912, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.119 sec.	0.111 sec.	
+10%		0.119 sec.	0.111 sec.	
+20%		0.119 sec.	0.112 sec.	
+30%		0.119 sec.	0.112 sec.	
+40%		0.120 sec.	0.112 sec.	
+50%		0.120 sec.	0.113 sec.	
+60%		0.120 sec.	0.113 sec.	
+70%		0.120 sec.	0.113 sec.	
+80%		0.120 sec.	0.113 sec.	
+90%		0.121 sec.	0.113 sec.	
+95%		0.121 sec.	0.113 sec.	
+99%		0.121 sec.	0.113 sec.	
+99.9%		0.121 sec.	0.113 sec.	
+99.99%		0.121 sec.	0.113 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.007622206588571406, but confidence interval is 0.006050084478751415
+
+Queries executed: 62 (62%).
+
+127.0.0.1:9001, queries: 7, QPS: 6.370, RPS: 286633.973, MiB/s: 79.304, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 2, QPS: 1.820, RPS: 81895.421, MiB/s: 22.578, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.119 sec.	0.116 sec.	
+10%		0.120 sec.	0.116 sec.	
+20%		0.120 sec.	0.116 sec.	
+30%		0.121 sec.	0.116 sec.	
+40%		0.121 sec.	0.116 sec.	
+50%		0.122 sec.	0.122 sec.	
+60%		0.123 sec.	0.122 sec.	
+70%		0.123 sec.	0.122 sec.	
+80%		0.123 sec.	0.122 sec.	
+90%		0.123 sec.	0.122 sec.	
+95%		0.124 sec.	0.122 sec.	
+99%		0.124 sec.	0.122 sec.	
+99.9%		0.124 sec.	0.122 sec.	
+99.99%		0.124 sec.	0.122 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.007088140572486759, but confidence interval is 0.005238369629460793
+
+Queries executed: 71 (71%).
+
+127.0.0.1:9001, queries: 7, QPS: 6.299, RPS: 283453.841, MiB/s: 78.424, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 2, QPS: 1.800, RPS: 80986.812, MiB/s: 22.328, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.119 sec.	0.115 sec.	
+10%		0.121 sec.	0.115 sec.	
+20%		0.121 sec.	0.115 sec.	
+30%		0.122 sec.	0.115 sec.	
+40%		0.122 sec.	0.115 sec.	
+50%		0.124 sec.	0.121 sec.	
+60%		0.125 sec.	0.121 sec.	
+70%		0.125 sec.	0.121 sec.	
+80%		0.126 sec.	0.121 sec.	
+90%		0.126 sec.	0.121 sec.	
+95%		0.128 sec.	0.121 sec.	
+99%		0.128 sec.	0.121 sec.	
+99.9%		0.128 sec.	0.121 sec.	
+99.99%		0.128 sec.	0.121 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.007068347184729026, but confidence interval is 0.00465498377130311
+
+Queries executed: 80 (80%).
+
+127.0.0.1:9001, queries: 5, QPS: 4.511, RPS: 202980.653, MiB/s: 56.159, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 4, QPS: 3.609, RPS: 162384.522, MiB/s: 44.769, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.121 sec.	0.117 sec.	
+10%		0.121 sec.	0.117 sec.	
+20%		0.123 sec.	0.117 sec.	
+30%		0.123 sec.	0.117 sec.	
+40%		0.124 sec.	0.117 sec.	
+50%		0.124 sec.	0.119 sec.	
+60%		0.124 sec.	0.119 sec.	
+70%		0.127 sec.	0.119 sec.	
+80%		0.127 sec.	0.119 sec.	
+90%		0.130 sec.	0.121 sec.	
+95%		0.130 sec.	0.121 sec.	
+99%		0.130 sec.	0.121 sec.	
+99.9%		0.130 sec.	0.121 sec.	
+99.99%		0.130 sec.	0.121 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.0069774401096066585, but confidence interval is 0.004188236969527063
+
+Queries executed: 88 (88%).
+
+127.0.0.1:9001, queries: 5, QPS: 4.958, RPS: 223104.645, MiB/s: 61.727, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 3, QPS: 2.975, RPS: 133862.787, MiB/s: 36.905, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.119 sec.	0.112 sec.	
+10%		0.119 sec.	0.112 sec.	
+20%		0.123 sec.	0.112 sec.	
+30%		0.123 sec.	0.118 sec.	
+40%		0.123 sec.	0.118 sec.	
+50%		0.123 sec.	0.118 sec.	
+60%		0.123 sec.	0.118 sec.	
+70%		0.123 sec.	0.118 sec.	
+80%		0.123 sec.	0.120 sec.	
+90%		0.160 sec.	0.120 sec.	
+95%		0.160 sec.	0.120 sec.	
+99%		0.160 sec.	0.120 sec.	
+99.9%		0.160 sec.	0.120 sec.	
+99.99%		0.160 sec.	0.120 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.007550275572649534, but confidence interval is 0.004697045464101528
+
+Queries executed: 97 (97%).
+
+127.0.0.1:9001, queries: 2, QPS: 1.920, RPS: 86402.959, MiB/s: 23.905, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 7, QPS: 6.720, RPS: 302410.358, MiB/s: 83.373, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.121 sec.	0.111 sec.	
+10%		0.121 sec.	0.111 sec.	
+20%		0.121 sec.	0.111 sec.	
+30%		0.121 sec.	0.112 sec.	
+40%		0.121 sec.	0.112 sec.	
+50%		0.121 sec.	0.112 sec.	
+60%		0.121 sec.	0.112 sec.	
+70%		0.121 sec.	0.112 sec.	
+80%		0.121 sec.	0.113 sec.	
+90%		0.121 sec.	0.113 sec.	
+95%		0.121 sec.	0.119 sec.	
+99%		0.121 sec.	0.119 sec.	
+99.9%		0.121 sec.	0.119 sec.	
+99.99%		0.121 sec.	0.119 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.007959377865202386, but confidence interval is 0.004268832287818853
+
+Queries executed: 100 (100%).
+
+127.0.0.1:9001, queries: 55, QPS: 4.494, RPS: 202227.119, MiB/s: 55.951, result RPS: 0.000, result MiB/s: 0.000.
+127.0.0.1:9002, queries: 45, QPS: 3.677, RPS: 165458.552, MiB/s: 45.616, result RPS: 0.000, result MiB/s: 0.000.
+
+0%		0.119 sec.	0.111 sec.	
+10%		0.119 sec.	0.111 sec.	
+20%		0.120 sec.	0.112 sec.	
+30%		0.121 sec.	0.112 sec.	
+40%		0.122 sec.	0.113 sec.	
+50%		0.122 sec.	0.113 sec.	
+60%		0.123 sec.	0.114 sec.	
+70%		0.124 sec.	0.116 sec.	
+80%		0.126 sec.	0.118 sec.	
+90%		0.129 sec.	0.121 sec.	
+95%		0.130 sec.	0.121 sec.	
+99%		0.157 sec.	0.156 sec.	
+99.9%		0.160 sec.	0.156 sec.	
+99.99%		0.160 sec.	0.156 sec.	
+
+Difference at 99.5% confidence: mean difference is 0.008771392872727254, but confidence interval is 0.004669318910824015

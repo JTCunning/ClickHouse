@@ -1,0 +1,71 @@
+own: label filter (10% of metric_0), sum(rate)
+SELECT * FROM prometheusQuery(ts, 'sum(rate(metric_0{job="job3"}[5m]))', 1796727600)
+PORTS=['9001', '9004'] VARIANTS=['lc', 'lc'] MAX_THREADS=16 MERGED=True same_result=True
+
+Loaded 1 queries.
+
+Queries executed: 14 (35%).
+
+127.0.0.1:9001, queries: 5, QPS: 4.809, RPS: 2987246.241, MiB/s: 1048.732, result RPS: 4.809, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 9, QPS: 8.656, RPS: 5377043.235, MiB/s: 1887.678, result RPS: 8.656, result MiB/s: 0.001.
+
+0%		0.060 sec.	0.057 sec.	
+10%		0.060 sec.	0.058 sec.	
+20%		0.060 sec.	0.059 sec.	
+30%		0.060 sec.	0.059 sec.	
+40%		0.060 sec.	0.060 sec.	
+50%		0.060 sec.	0.062 sec.	
+60%		0.060 sec.	0.069 sec.	
+70%		0.084 sec.	0.069 sec.	
+80%		0.084 sec.	0.069 sec.	
+90%		0.121 sec.	0.073 sec.	
+95%		0.121 sec.	0.093 sec.	
+99%		0.121 sec.	0.093 sec.	
+99.9%		0.121 sec.	0.093 sec.	
+99.99%		0.121 sec.	0.093 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 30 (75%).
+
+127.0.0.1:9001, queries: 11, QPS: 10.487, RPS: 6514810.368, MiB/s: 2286.991, result RPS: 10.487, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 5, QPS: 4.767, RPS: 2961277.440, MiB/s: 1039.514, result RPS: 4.767, result MiB/s: 0.001.
+
+0%		0.056 sec.	0.055 sec.	
+10%		0.057 sec.	0.055 sec.	
+20%		0.059 sec.	0.058 sec.	
+30%		0.059 sec.	0.058 sec.	
+40%		0.059 sec.	0.059 sec.	
+50%		0.061 sec.	0.059 sec.	
+60%		0.062 sec.	0.059 sec.	
+70%		0.066 sec.	0.066 sec.	
+80%		0.068 sec.	0.066 sec.	
+90%		0.070 sec.	0.072 sec.	
+95%		0.071 sec.	0.072 sec.	
+99%		0.071 sec.	0.072 sec.	
+99.9%		0.071 sec.	0.072 sec.	
+99.99%		0.071 sec.	0.072 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 40 (100%).
+
+127.0.0.1:9001, queries: 23, QPS: 8.069, RPS: 5012657.312, MiB/s: 1759.675, result RPS: 8.069, result MiB/s: 0.001.
+127.0.0.1:9004, queries: 17, QPS: 5.964, RPS: 3705007.579, MiB/s: 1300.663, result RPS: 5.964, result MiB/s: 0.001.
+
+0%		0.056 sec.	0.055 sec.	
+10%		0.058 sec.	0.058 sec.	
+20%		0.059 sec.	0.058 sec.	
+30%		0.059 sec.	0.059 sec.	
+40%		0.060 sec.	0.060 sec.	
+50%		0.060 sec.	0.062 sec.	
+60%		0.062 sec.	0.066 sec.	
+70%		0.066 sec.	0.069 sec.	
+80%		0.068 sec.	0.070 sec.	
+90%		0.071 sec.	0.072 sec.	
+95%		0.084 sec.	0.073 sec.	
+99%		0.121 sec.	0.093 sec.	
+99.9%		0.121 sec.	0.093 sec.	
+99.99%		0.121 sec.	0.093 sec.	
+
+No difference proven at 99.5% confidence

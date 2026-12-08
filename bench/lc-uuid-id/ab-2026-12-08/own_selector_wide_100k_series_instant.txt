@@ -1,0 +1,137 @@
+own: selector wide (100k series), instant
+SELECT count(), sum(value) FROM prometheusQuery(ts, 'metric_0', 1796727600)
+PORTS=['9001', '9004'] VARIANTS=['lc', 'lc'] MAX_THREADS=16 MERGED=True same_result=True
+
+Loaded 1 queries.
+
+Queries executed: 7 (17.5%).
+
+127.0.0.1:9001, queries: 3, QPS: 2.674, RPS: 1661621.116, MiB/s: 583.523, result RPS: 2.674, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 4, QPS: 3.565, RPS: 2215494.821, MiB/s: 778.033, result RPS: 3.565, result MiB/s: 0.000.
+
+0%		0.140 sec.	0.137 sec.	
+10%		0.140 sec.	0.137 sec.	
+20%		0.140 sec.	0.145 sec.	
+30%		0.149 sec.	0.145 sec.	
+40%		0.149 sec.	0.145 sec.	
+50%		0.149 sec.	0.148 sec.	
+60%		0.149 sec.	0.148 sec.	
+70%		0.149 sec.	0.148 sec.	
+80%		0.150 sec.	0.148 sec.	
+90%		0.150 sec.	0.191 sec.	
+95%		0.150 sec.	0.191 sec.	
+99%		0.150 sec.	0.191 sec.	
+99.9%		0.150 sec.	0.191 sec.	
+99.99%		0.150 sec.	0.191 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 14 (35%).
+
+127.0.0.1:9001, queries: 3, QPS: 2.822, RPS: 1753731.540, MiB/s: 615.868, result RPS: 2.822, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 4, QPS: 3.763, RPS: 2338308.720, MiB/s: 821.152, result RPS: 3.763, result MiB/s: 0.000.
+
+0%		0.140 sec.	0.130 sec.	
+10%		0.140 sec.	0.130 sec.	
+20%		0.140 sec.	0.140 sec.	
+30%		0.146 sec.	0.140 sec.	
+40%		0.146 sec.	0.140 sec.	
+50%		0.146 sec.	0.154 sec.	
+60%		0.146 sec.	0.154 sec.	
+70%		0.146 sec.	0.154 sec.	
+80%		0.152 sec.	0.154 sec.	
+90%		0.152 sec.	0.157 sec.	
+95%		0.152 sec.	0.157 sec.	
+99%		0.152 sec.	0.157 sec.	
+99.9%		0.152 sec.	0.157 sec.	
+99.99%		0.152 sec.	0.157 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 20 (50%).
+
+127.0.0.1:9001, queries: 1, QPS: 0.995, RPS: 618205.894, MiB/s: 217.102, result RPS: 0.995, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 5, QPS: 4.974, RPS: 3091029.469, MiB/s: 1085.506, result RPS: 4.974, result MiB/s: 0.000.
+
+0%		0.143 sec.	0.140 sec.	
+10%		0.143 sec.	0.140 sec.	
+20%		0.143 sec.	0.152 sec.	
+30%		0.143 sec.	0.152 sec.	
+40%		0.143 sec.	0.156 sec.	
+50%		0.143 sec.	0.156 sec.	
+60%		0.143 sec.	0.156 sec.	
+70%		0.143 sec.	0.158 sec.	
+80%		0.143 sec.	0.158 sec.	
+90%		0.143 sec.	0.164 sec.	
+95%		0.143 sec.	0.164 sec.	
+99%		0.143 sec.	0.164 sec.	
+99.9%		0.143 sec.	0.164 sec.	
+99.99%		0.143 sec.	0.164 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 27 (67.5%).
+
+127.0.0.1:9001, queries: 2, QPS: 1.788, RPS: 1111332.450, MiB/s: 390.274, result RPS: 1.788, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 5, QPS: 4.471, RPS: 2778331.124, MiB/s: 975.688, result RPS: 4.471, result MiB/s: 0.000.
+
+0%		0.145 sec.	0.139 sec.	
+10%		0.145 sec.	0.139 sec.	
+20%		0.145 sec.	0.139 sec.	
+30%		0.145 sec.	0.139 sec.	
+40%		0.145 sec.	0.144 sec.	
+50%		0.151 sec.	0.144 sec.	
+60%		0.151 sec.	0.144 sec.	
+70%		0.151 sec.	0.147 sec.	
+80%		0.151 sec.	0.147 sec.	
+90%		0.151 sec.	0.159 sec.	
+95%		0.151 sec.	0.159 sec.	
+99%		0.151 sec.	0.159 sec.	
+99.9%		0.151 sec.	0.159 sec.	
+99.99%		0.151 sec.	0.159 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 34 (85%).
+
+127.0.0.1:9001, queries: 2, QPS: 1.880, RPS: 1168255.479, MiB/s: 410.268, result RPS: 1.880, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 5, QPS: 4.700, RPS: 2920638.699, MiB/s: 1025.666, result RPS: 4.700, result MiB/s: 0.000.
+
+0%		0.148 sec.	0.131 sec.	
+10%		0.148 sec.	0.131 sec.	
+20%		0.148 sec.	0.135 sec.	
+30%		0.148 sec.	0.135 sec.	
+40%		0.148 sec.	0.137 sec.	
+50%		0.150 sec.	0.137 sec.	
+60%		0.150 sec.	0.137 sec.	
+70%		0.150 sec.	0.146 sec.	
+80%		0.150 sec.	0.146 sec.	
+90%		0.150 sec.	0.161 sec.	
+95%		0.150 sec.	0.161 sec.	
+99%		0.150 sec.	0.161 sec.	
+99.9%		0.150 sec.	0.161 sec.	
+99.99%		0.150 sec.	0.161 sec.	
+
+No difference proven at 99.5% confidence
+
+Queries executed: 40 (100%).
+
+127.0.0.1:9001, queries: 16, QPS: 2.515, RPS: 1562713.933, MiB/s: 548.791, result RPS: 2.515, result MiB/s: 0.000.
+127.0.0.1:9004, queries: 24, QPS: 3.772, RPS: 2344070.899, MiB/s: 823.185, result RPS: 3.772, result MiB/s: 0.000.
+
+0%		0.131 sec.	0.130 sec.	
+10%		0.140 sec.	0.135 sec.	
+20%		0.140 sec.	0.139 sec.	
+30%		0.140 sec.	0.139 sec.	
+40%		0.140 sec.	0.140 sec.	
+50%		0.145 sec.	0.146 sec.	
+60%		0.146 sec.	0.148 sec.	
+70%		0.149 sec.	0.154 sec.	
+80%		0.150 sec.	0.157 sec.	
+90%		0.151 sec.	0.161 sec.	
+95%		0.151 sec.	0.164 sec.	
+99%		0.152 sec.	0.191 sec.	
+99.9%		0.152 sec.	0.191 sec.	
+99.99%		0.152 sec.	0.191 sec.	
+
+No difference proven at 99.5% confidence

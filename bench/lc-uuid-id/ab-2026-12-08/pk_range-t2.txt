@@ -1,0 +1,15 @@
+lc@9001 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 recentsamples  rows=0 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 samples        rows=40000 parts=1 id_compressed=0.44MiB id_uncompressed=1.30MiB
+lc@9001 tags           rows=20000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+lc@9001 timeranges     rows=20000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 metricfamilies rows=0 parts=0 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 recentsamples  rows=0 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 samples        rows=40000 parts=1 id_compressed=0.36MiB id_uncompressed=0.92MiB
+plain@9002 tags           rows=20000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+plain@9002 timeranges     rows=20000 parts=1 id_compressed=0.00MiB id_uncompressed=0.00MiB
+promql_selector_pk_range#1: same_result=True; median per server 0.270 sec. 0.249 sec.; Difference at 99.5% confidence: mean difference is 0.02207467742828273, but confidence interval is 0.005930444562087321
+promql_selector_pk_range#2: same_result=True; median per server 0.268 sec. 0.246 sec.; Difference at 99.5% confidence: mean difference is 0.025264738765556016, but confidence interval is 0.013687925883557524
+promql_selector_pk_range#3: same_result=True; median per server 0.312 sec. 0.266 sec.; Difference at 99.5% confidence: mean difference is 0.05011223842282431, but confidence interval is 0.00998491915144189
+promql_selector_pk_range#4: same_result=True; median per server 0.122 sec. 0.113 sec.; Difference at 99.5% confidence: mean difference is 0.008771392872727254, but confidence interval is 0.004669318910824015
+rc=0
