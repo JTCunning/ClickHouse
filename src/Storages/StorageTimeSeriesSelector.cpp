@@ -1293,6 +1293,12 @@ void StorageTimeSeriesSelector::applySettingsForSelectIDsQuery(Context & context
     context.setSetting("optimize_read_in_order", true);
     /// The legacy setting turns `LEFT ANY JOIN` into `RIGHT_ANY`, which the merge join cannot run.
     context.setSetting("any_join_distinct_right_table_keys", false);
+
+    if (!context.getSettingsRef().isChanged("merge_tree_min_bytes_for_concurrent_read"))
+        context.setSetting("merge_tree_min_bytes_for_concurrent_read", UInt64{4 * 1024 * 1024});
+
+    if (!context.getSettingsRef().isChanged("merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem"))
+        context.setSetting("merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem", UInt64{4 * 1024 * 1024});
 }
 
 
@@ -1410,12 +1416,6 @@ void StorageTimeSeriesSelector::readImpl(
     modified_context->setAllowCompoundTableIdentifierQualification(false);
     ContextPtr interpreter_context = modified_context;
     applySettingsForSelectIDsQuery(*modified_context);
-
-    if (!context->getSettingsRef().isChanged("merge_tree_min_bytes_for_concurrent_read"))
-        modified_context->setSetting("merge_tree_min_bytes_for_concurrent_read", UInt64{4 * 1024 * 1024});
-
-    if (!context->getSettingsRef().isChanged("merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem"))
-        modified_context->setSetting("merge_tree_min_bytes_for_concurrent_read_for_remote_filesystem", UInt64{4 * 1024 * 1024});
 
     /// A row of a table with buckets of samples contains many samples, so the threshold in rows for a concurrent read
     /// is disabled: otherwise the default threshold in rows (163840) would dominate the threshold in bytes.

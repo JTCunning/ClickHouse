@@ -69,6 +69,7 @@ namespace TimeSeriesSetting
 {
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 metric_families_deduplication_cache_size_bytes;
+    extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_expiration_seconds;
     extern const TimeSeriesSettingsUInt64 tags_deduplication_cache_size_bytes;
     extern const TimeSeriesSettingsUInt64 version;
@@ -431,6 +432,8 @@ void StorageTimeSeries::createOrDropTagsDeduplicationCache()
 
     size_t max_size_bytes = settings[TimeSeriesSetting::tags_deduplication_cache_size_bytes];
     UInt64 expiration_seconds = settings[TimeSeriesSetting::tags_deduplication_cache_expiration_seconds];
+    if (settings.hasBucketedTags() && !settings.isChanged("tags_deduplication_cache_expiration_seconds"))
+        expiration_seconds = std::max<UInt64>(expiration_seconds, (settings[TimeSeriesSetting::tags_bucket_step_seconds].value * 5 + 3) / 4);
 
     /// The cache is used only by supported versions. Every insert changes `min_time` and `max_time`, so the rows of the tags table
     /// can be deduplicated only if it doesn't store these columns (tables of earlier versions with `store_min_time_and_max_time` enabled store them).
