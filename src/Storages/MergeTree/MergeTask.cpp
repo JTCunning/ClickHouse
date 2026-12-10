@@ -1692,7 +1692,7 @@ bool canMergeNormalProjectionDirectlyInAggregatingMergeTree(
     const auto & parent_columns = parent_metadata->getColumns();
     for (const auto & col : projection.metadata->getColumns().getAllPhysical())
     {
-        const auto * parent_col = parent_columns.tryGetPhysical(col.name);
+        const auto parent_col = parent_columns.tryGetPhysical(col.name);
         if (!parent_col || !parent_col->type->equals(*col.type))
             return false;
     }
