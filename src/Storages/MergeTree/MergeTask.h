@@ -315,6 +315,7 @@ private:
 
         /// Current merge may or may not reduce number of rows. It's not known until the horizontal stage is finished.
         bool merge_may_reduce_rows{false};
+        bool merge_reduces_rows_beyond_aggregating{false};
 
         /// Text indexes are rebuilt for the resulting part instead of being merged.
         bool rebuild_text_indexes{false};
