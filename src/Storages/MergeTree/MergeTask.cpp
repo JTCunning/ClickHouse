@@ -1775,6 +1775,48 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::cancel() noexcept
 }
 
 
+namespace
+{
+
+bool canMergeNormalProjectionDirectlyInAggregatingMergeTree(
+    const ProjectionDescription & projection, const StorageMetadataPtr & parent_metadata)
+{
+    if (projection.type != ProjectionDescription::Type::Normal)
+        return false;
+    if (projection.where_clause_ast || projection.with_parent_part_offset || projection.with_block_number || projection.with_block_offset)
+        return false;
+
+    const auto parent_sorting_key_cols = parent_metadata->getSortingKeyColumns();
+    const auto proj_sorting_key_cols = projection.metadata->getSortingKeyColumns();
+    if (parent_sorting_key_cols.empty() || proj_sorting_key_cols.empty())
+        return false;
+
+    std::unordered_set<String> parent_key_set(parent_sorting_key_cols.begin(), parent_sorting_key_cols.end());
+    std::unordered_set<String> proj_key_set(proj_sorting_key_cols.begin(), proj_sorting_key_cols.end());
+    for (const auto & col : parent_sorting_key_cols)
+        if (!proj_key_set.contains(col))
+            return false;
+
+    if (const auto & expr = projection.metadata->getSortingKey().expression)
+    {
+        for (const auto & required_col : expr->getRequiredColumns())
+            if (!parent_key_set.contains(required_col))
+                return false;
+    }
+
+    const auto & parent_columns = parent_metadata->getColumns();
+    for (const auto & col : projection.metadata->getColumns().getAllPhysical())
+    {
+        const auto parent_col = parent_columns.tryGetPhysical(col.name);
+        if (!parent_col || !parent_col->type->equals(*col.type))
+            return false;
+    }
+
+    return true;
+}
+
+}
+
 void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRebuild() const
 {
     const auto mode = (*global_ctx->data_settings)[MergeTreeSetting::deduplicate_merge_projection_mode];
@@ -1807,11 +1849,27 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !some_source_column_expired
             && global_ctx->metadata_snapshot->hasSortingKey();
 
+        const bool merge_reduces_rows_beyond_aggregating =
+            ctx->need_remove_expired_values
+            || !global_ctx->future_part->patch_parts.empty()
+            || global_ctx->cleanup
+            || global_ctx->deduplicate
+            || hasLightweightDelete(global_ctx->future_part)
+            || (global_ctx->merging_params.mode != MergeTreeData::MergingParams::Ordinary
+                && global_ctx->merging_params.mode != MergeTreeData::MergingParams::Aggregating);
+
+        const bool can_direct_aggregating_merge = !merge_reduces_rows_beyond_aggregating
+            && global_ctx->merging_params.mode == MergeTreeData::MergingParams::Aggregating
+            && canMergeNormalProjectionDirectlyInAggregatingMergeTree(projection, global_ctx->metadata_snapshot);
+
         /// The IGNORE mode is checked here purely for backward compatibility.
         /// However, if the projection contains `_parent_part_offset`, it must still be rebuilt,
         /// since offset correctness cannot be ignored even in IGNORE mode.
         const bool is_special_projection = projection.with_parent_part_offset || projection.with_block_number || projection.with_block_offset;
-        if (global_ctx->rows_reduction != RowsReduction::None && !can_merge_with_drops && (mode != DeduplicateMergeProjectionMode::IGNORE || is_special_projection))
+        if (global_ctx->rows_reduction != RowsReduction::None
+            && !can_merge_with_drops
+            && !can_direct_aggregating_merge
+            && (mode != DeduplicateMergeProjectionMode::IGNORE || is_special_projection))
         {
             global_ctx->projections_to_rebuild.push_back(&projection);
             continue;
@@ -2885,6 +2943,9 @@ bool MergeTask::MergeProjectionsStage::prepareProjections() const
         projection_merging_params.mode = MergeTreeData::MergingParams::Ordinary;
         if (projection->type == ProjectionDescription::Type::Aggregate)
             projection_merging_params.mode = MergeTreeData::MergingParams::Aggregating;
+        else if (global_ctx->merging_params.mode == MergeTreeData::MergingParams::Aggregating
+            && canMergeNormalProjectionDirectlyInAggregatingMergeTree(*projection, global_ctx->metadata_snapshot))
+            projection_merging_params = global_ctx->merging_params;
 
         auto child_merge_list_element = std::make_unique<MergeListElement>((*global_ctx->merge_entry)->table_id, projection_future_part, global_ctx->context);
         if (!global_ctx->projection)

@@ -55,6 +55,9 @@ struct TimeSeriesSettings
     /// Whether the table has the "recent samples" target.
     [[nodiscard]] bool isRecentSamplesTargetEnabled() const;
 
+    /// Whether the "samples" table stores recent samples in a projection instead of a separate target table.
+    [[nodiscard]] bool hasRecentSamplesProjection() const;
+
     /// Whether the table has the "time ranges" target.
     [[nodiscard]] bool isTimeRangesTargetEnabled() const;
 

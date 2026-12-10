@@ -611,8 +611,19 @@ void ProjectionDescription::fillProjectionDescriptionByQuery(
             ColumnDescription column_description(column_with_type_name.name, column_with_type_name.type);
             /// Carry over the parent column's DEFAULT so a column missing from a projection part written
             /// before the column was added reads the table default, not the column type's default.
-            if (columns.has(column_with_type_name.name) && columns.get(column_with_type_name.name).default_desc.expression)
-                column_description.default_desc = columns.get(column_with_type_name.name).default_desc;
+            if (columns.has(column_with_type_name.name))
+            {
+                const auto & parent_column = columns.get(column_with_type_name.name);
+                if (parent_column.default_desc.expression)
+                    column_description.default_desc = parent_column.default_desc;
+                if (parent_column.type->equals(*column_with_type_name.type))
+                {
+                    if (parent_column.codec)
+                        column_description.codec = parent_column.codec->clone();
+                    if (!parent_column.subcolumn_codecs.empty())
+                        column_description.subcolumn_codecs = parent_column.subcolumn_codecs;
+                }
+            }
             metadata_columns.add(std::move(column_description));
         }
     }
