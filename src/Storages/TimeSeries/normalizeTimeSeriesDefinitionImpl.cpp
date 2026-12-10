@@ -2089,7 +2089,10 @@ namespace
                     }
 
                     if (settings.hasRecentSamplesProjection() && is_merge_tree() && !has_engine_setting("deduplicate_merge_projection_mode"))
-                        set_engine_setting("deduplicate_merge_projection_mode", String{"rebuild"});
+                    {
+                        setEngineSettings(inner_engine, "deduplicate_merge_projection_mode", Field("rebuild"));
+                        changed = true;
+                    }
 
                     break;
                 }
