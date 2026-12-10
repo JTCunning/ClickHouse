@@ -29,6 +29,8 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTProjectionDeclaration.h>
+#include <Parsers/ASTProjectionSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -839,6 +841,8 @@ namespace
         if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
             old_settings.removeSettings({"recent_samples_bucket_step_seconds", "recent_samples_partition_by",
                                          "recent_samples_index_granularity", "recent_samples_index_granularity_bytes"});
+        else if (new_version >= TimeSeriesVersion::MIN_WITH_RECENT_SAMPLES_PROJECTION)
+            old_settings.removeSettings({"recent_samples_bucket_step_seconds", "recent_samples_partition_by"});
 
         /// The columns `min_time` and `max_time` of the tags table exist in tables of earlier versions only, and the default
         /// value of `store_min_time_and_max_time` is true, so an absent setting doesn't disable them.
@@ -2083,6 +2087,10 @@ namespace
                         /// Otherwise a declared partition key is kept; if there is none, the default one (one partition per month) is used.
                         set_partition_by(getDefaultSamplesPartitionKey());
                     }
+
+                    if (settings.hasRecentSamplesProjection() && is_merge_tree() && !has_engine_setting("deduplicate_merge_projection_mode"))
+                        set_engine_setting("deduplicate_merge_projection_mode", String{"rebuild"});
+
                     break;
                 }
 
@@ -2178,6 +2186,57 @@ namespace
         auto indices = make_intrusive<ASTExpressionList>();
         indices->children.push_back(getDefaultTagsIndex());
         inner_columns.setOrReplace(inner_columns.indices, indices);
+        return true;
+    }
+
+    ASTPtr getDefaultRecentSamplesProjection(const TimeSeriesSettings & settings)
+    {
+        auto select_query = make_intrusive<ASTProjectionSelectQuery>();
+        auto select_expr_list = make_intrusive<ASTExpressionList>();
+        select_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        select_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Samples));
+        if (settings.hasHistogramsInSamples())
+            select_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Histograms));
+        select_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+        select_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MinTime));
+        select_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::MaxTime));
+        select_query->setExpression(ASTProjectionSelectQuery::Expression::SELECT, std::move(select_expr_list));
+
+        auto order_expr_list = make_intrusive<ASTExpressionList>();
+        order_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+        order_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        auto order_tuple = make_intrusive<ASTFunction>();
+        order_tuple->name = "tuple";
+        order_tuple->arguments = order_expr_list;
+        order_tuple->children.push_back(order_expr_list);
+        select_query->setExpression(ASTProjectionSelectQuery::Expression::ORDER_BY, std::move(order_tuple));
+
+        auto projection = make_intrusive<ASTProjectionDeclaration>();
+        projection->name = "recent_samples";
+        projection->set(projection->query, std::move(select_query));
+
+        auto with_settings = make_intrusive<ASTSetQuery>();
+        with_settings->is_standalone = false;
+        with_settings->changes.setSetting(
+            "index_granularity", Field{settings[TimeSeriesSetting::recent_samples_index_granularity].value});
+        with_settings->changes.setSetting(
+            "index_granularity_bytes", Field{settings[TimeSeriesSetting::recent_samples_index_granularity_bytes].value});
+        projection->set(projection->with_settings, std::move(with_settings));
+
+        return projection;
+    }
+
+    bool normalizeInnerProjections(
+        ASTColumns & inner_columns, const ASTStorage & inner_engine, ViewTarget::Kind kind, const TimeSeriesSettings & settings)
+    {
+        if (kind != ViewTarget::Samples || !settings.hasRecentSamplesProjection()
+            || !inner_engine.engine->name.ends_with("MergeTree")
+            || (inner_columns.projections && !inner_columns.projections->children.empty()))
+            return false;
+
+        auto projections = make_intrusive<ASTExpressionList>();
+        projections->children.push_back(getDefaultRecentSamplesProjection(settings));
+        inner_columns.setOrReplace(inner_columns.projections, projections);
         return true;
     }
 
@@ -2904,6 +2963,9 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
 
                 if (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_TAGS_TEXT_INDEX
                     && normalizeInnerIndices(*inner_columns, *inner_engine, kind))
+                    create_query.setTargetInnerColumns(kind, inner_columns);
+
+                if (normalizeInnerProjections(*inner_columns, *inner_engine, kind, settings))
                     create_query.setTargetInnerColumns(kind, inner_columns);
             }
         }

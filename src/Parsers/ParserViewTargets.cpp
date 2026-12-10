@@ -56,8 +56,8 @@ namespace
                     && ParserToken(TokenType::ClosingRoundBracket).ignore(pos, expected))
                 {
                     const auto & columns = inner_columns->as<ASTColumns &>();
-                    if (columns.constraints || columns.projections || columns.primary_key || columns.primary_key_from_columns)
-                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only columns and indexes are supported in INNER COLUMNS");
+                    if (columns.constraints || columns.primary_key || columns.primary_key_from_columns)
+                        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only columns, indexes and projections are supported in INNER COLUMNS");
 
                     if (!res)
                         res = make_intrusive<ASTViewTargets>();
