@@ -3439,6 +3439,101 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(bool 
     return analyzed_result_ptr;
 }
 
+ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectPartsBeforePrimaryKeyForProjection() const
+{
+    if (analyzed_result_ptr
+        || no_rows_needed
+        || is_parallel_reading_from_replicas
+        || context->canUseParallelReplicasOnFollower()
+        || hasThrowingReadRowLimit()
+        || index_analysis_done_by_coordinator
+        || !index_read_tasks.empty()
+        || top_k_filter_info.has_value()
+        || vector_search_parameters.has_value()
+        || query_info.isFinal()
+        || tryGetDeleteBitmapSnapshot(*storage_snapshot) != nullptr)
+        return nullptr;
+
+    const auto & settings = context->getSettingsRef();
+    if (settings[Setting::make_distributed_plan] || settings[Setting::force_primary_key])
+        return nullptr;
+
+    const auto & parts = getParts();
+    if (parts.empty())
+        return nullptr;
+
+    const auto & metadata_snapshot = storage_snapshot->metadata;
+    if (!indexes)
+        buildIndexes(
+            indexes,
+            query_info.filter_actions_dag.get(),
+            data,
+            parts,
+            vector_search_parameters,
+            top_k_filter_info,
+            context,
+            query_info,
+            metadata_snapshot);
+
+    if ((indexes->part_values && indexes->part_values->empty())
+        || indexes->key_condition->generateUnsubstituted().alwaysFalse())
+        return nullptr;
+
+    AnalysisResult result;
+    result.column_names_to_read = all_column_names;
+    if (result.column_names_to_read.empty())
+    {
+        NamesAndTypesList available_real_columns = metadata_snapshot->getColumns().getAllPhysical();
+        result.column_names_to_read.push_back(ExpressionActions::getSmallestColumn(available_real_columns).name);
+    }
+    result.pk_condition_useful = !indexes->key_condition->generateUnsubstituted().alwaysUnknownOrTrue();
+
+    RangesInDataParts res_parts = MergeTreeDataSelectExecutor::filterParts(
+        parts,
+        *indexes,
+        metadata_snapshot,
+        data,
+        context,
+        max_block_numbers_to_read.get(),
+        log,
+        result.index_stats);
+
+    res_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
+        res_parts, metadata_snapshot, query_info, mutations_snapshot, indexes->key_condition,
+        settings[Setting::min_marks_per_part_to_load_statistics], context, log, result.index_stats);
+
+    result.sampling = MergeTreeDataSelectExecutor::getSampling(
+        query_info,
+        metadata_snapshot->getColumns().getAllPhysical(),
+        res_parts,
+        indexes->key_condition,
+        data,
+        metadata_snapshot,
+        context,
+        log);
+
+    if (res_parts.empty() || result.sampling.use_sampling || result.sampling.read_nothing)
+        return nullptr;
+
+    size_t sum_marks = 0;
+    size_t sum_rows = 0;
+    for (const auto & part : res_parts)
+    {
+        sum_marks += part.getMarksCount();
+        sum_rows += part.getRowsCount();
+    }
+
+    result.total_parts = parts.size();
+    result.parts_before_pk = res_parts.size();
+    result.total_marks_pk = sum_marks;
+    result.selected_parts = res_parts.size();
+    result.selected_marks = sum_marks;
+    result.selected_rows = sum_rows;
+    result.parts_with_ranges = std::move(res_parts);
+
+    return std::make_shared<AnalysisResult>(std::move(result));
+}
+
 ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToReadForEstimation(bool allow_query_condition_cache_) const
 {
     /// Deliberately not stored in `analyzed_result_ptr`: the result must not become the analysis of the

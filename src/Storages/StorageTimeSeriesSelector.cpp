@@ -1411,10 +1411,34 @@ void StorageTimeSeriesSelector::readImpl(
     ContextPtr interpreter_context = modified_context;
     applySettingsForSelectIDsQuery(*modified_context);
 
-    if (time_series_settings->hasRecentSamplesProjection()
-        && !context->getSettingsRef()[Setting::time_series_prefer_recent_samples_table])
+    if (time_series_settings->hasRecentSamplesProjection())
     {
-        modified_context->setSetting("optimize_use_projections", false);
+        static constexpr Int64 max_recent_projection_window_seconds = 9 * 3600;
+        const bool default_daily_samples_partition = !(*time_series_settings)[TimeSeriesSetting::samples_partition_by].changed;
+
+        if (!recent_samples_ttl_seconds
+            || !context->getSettingsRef()[Setting::time_series_prefer_recent_samples_table]
+            || !isWithinRecentSamplesTTL(recent_samples_ttl_seconds, std::time(nullptr), config.min_time, config.time_scale))
+        {
+            modified_context->setSetting("optimize_use_projections", false);
+        }
+        else
+        {
+            const Int64 min_seconds = convertToScale(config.min_time, config.time_scale, /* target_scale = */ 0, /* round_up = */ false).value;
+            const Int64 max_seconds = convertToScale(config.max_time, config.time_scale, /* target_scale = */ 0, /* round_up = */ true).value;
+            Int64 range_seconds = 0;
+            const bool range_overflow = (max_seconds > min_seconds) && __builtin_sub_overflow(max_seconds, min_seconds, &range_seconds);
+            if (range_overflow || range_seconds > max_recent_projection_window_seconds)
+            {
+                if (default_daily_samples_partition)
+                    modified_context->setSetting("optimize_use_projections", false);
+            }
+            else
+            {
+                modified_context->setSetting("prefer_optimize_projection", true);
+                modified_context->setSetting("preferred_optimize_projection_name", String{"recent_samples"});
+            }
+        }
     }
 
     if (!context->getSettingsRef().isChanged("merge_tree_min_bytes_for_concurrent_read"))

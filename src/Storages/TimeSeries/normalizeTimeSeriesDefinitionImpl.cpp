@@ -2215,10 +2215,19 @@ namespace
                             : getDefaultSamplesPartitionKey());
                     }
 
-                    if (settings.hasRecentSamplesProjection() && is_merge_tree() && !has_engine_setting("deduplicate_merge_projection_mode"))
+                    if (settings.hasRecentSamplesProjection() && is_merge_tree())
                     {
-                        setEngineSettings(inner_engine, "deduplicate_merge_projection_mode", Field("rebuild"));
-                        changed = true;
+                        if (!has_engine_setting("deduplicate_merge_projection_mode"))
+                        {
+                            setEngineSettings(inner_engine, "deduplicate_merge_projection_mode", Field("rebuild"));
+                            changed = true;
+                        }
+                        if (!has_engine_setting("min_partition_age_to_force_merge_seconds")
+                            && !has_engine_setting("min_age_to_force_merge_seconds"))
+                        {
+                            setEngineSettings(inner_engine, "min_partition_age_to_force_merge_seconds", Field(UInt64{3600}));
+                            changed = true;
+                        }
                     }
 
                     break;
@@ -2361,8 +2370,12 @@ namespace
         select_query->setExpression(ASTProjectionSelectQuery::Expression::SELECT, std::move(select_expr_list));
 
         auto order_expr_list = make_intrusive<ASTExpressionList>();
-        order_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
+        order_expr_list->children.push_back(makeASTFunction(
+            "toStartOfInterval",
+            makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})),
+            makeASTFunction("toIntervalHour", make_intrusive<ASTLiteral>(static_cast<UInt64>(3)))));
         order_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::ID));
+        order_expr_list->children.push_back(make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
         auto order_tuple = make_intrusive<ASTFunction>();
         order_tuple->name = "tuple";
         order_tuple->arguments = order_expr_list;

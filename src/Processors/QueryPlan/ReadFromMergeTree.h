@@ -514,6 +514,7 @@ public:
 
     /// selectRangesToRead() will always re-analyze
     AnalysisResultPtr getOrCreateAnalyzedResult() const { return analyzed_result_ptr ? analyzed_result_ptr : selectRangesToRead(); }
+    AnalysisResultPtr selectPartsBeforePrimaryKeyForProjection() const;
 
     const RangesInDataParts & getParts() const { return analyzed_result_ptr ? analyzed_result_ptr->parts_with_ranges : *prepared_parts; }
     /// Whether the read was built over projection parts: by the projection optimizers or `mergeTreeProjection`.

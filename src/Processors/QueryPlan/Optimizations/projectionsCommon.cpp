@@ -36,6 +36,7 @@ namespace Setting
     extern const SettingsBool force_index_by_date;
     extern const SettingsBool force_primary_key;
     extern const SettingsMaxThreads max_threads;
+    extern const SettingsBool optimize_use_projections;
     extern const SettingsUInt64 select_sequential_consistency;
     extern const SettingsBool parallel_replicas_support_projection;
     extern const SettingsUInt64 max_projection_rows_to_use_projection_index;
@@ -77,6 +78,9 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
         return std::unexpected("the read is in order of the sorting key");
 
     const auto & query_settings = reading->getContext()->getSettingsRef();
+
+    if (!query_settings[Setting::optimize_use_projections])
+        return std::unexpected("setting optimize_use_projections is disabled");
 
     if (reading->isParallelReadingEnabled())
     {
@@ -453,6 +457,31 @@ static ContextPtr getContextForProjectionAnalysis(const ContextPtr & context)
     projection_context->setSetting("force_primary_key", false);
     projection_context->setSetting("force_index_by_date", false);
     return projection_context;
+}
+
+bool allPartsCoveredByProjection(
+    const RangesInDataParts & parts_with_ranges,
+    const ProjectionDescription & projection,
+    const StorageMetadataPtr & parent_metadata,
+    const MergeTreeData::MutationsSnapshotPtr & parent_mutations_snapshot,
+    const Names & required_column_names)
+{
+    if (parts_with_ranges.empty())
+        return false;
+
+    for (const auto & part_with_ranges : parts_with_ranges)
+    {
+        const auto & created_projections = part_with_ranges.data_part->getProjectionParts();
+        auto it = created_projections.find(projection.name);
+        if (it == created_projections.end() || it->second->is_broken)
+            return false;
+        if (!projectionPartHasRequiredColumns(*it->second, *part_with_ranges.data_part, projection, parent_metadata, required_column_names))
+            return false;
+        if (partHasPendingMetadataMutationsOnColumns(parent_mutations_snapshot, part_with_ranges.data_part, projection, required_column_names))
+            return false;
+    }
+
+    return true;
 }
 
 bool analyzeProjectionCandidate(

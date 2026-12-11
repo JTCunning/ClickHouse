@@ -482,30 +482,6 @@ UseProjectionsResult optimizeUseNormalProjections(
     ListWithMemoryTracking<NormalProjectionCandidate> candidates;
     NormalProjectionCandidate * best_candidate = nullptr;
 
-    const auto & query_info = reading->getQueryInfo();
-    /// Even over the row limit, this is the analysis the read executes with: the projections below prune it, not a copy of it.
-    auto parent_reading_select_result = reading->getAnalyzedResult();
-    if (!parent_reading_select_result)
-        parent_reading_select_result = reading->selectRangesToRead();
-    if (hypothetical)
-        hypothetical->outcome.parent_read = parent_reading_select_result->parts_with_ranges;
-
-    if (!relax_projection_checks)
-    {
-        /// /// Nothing to read. Ignore projections.
-        if (parent_reading_select_result->parts_with_ranges.empty())
-            return reject_all("the read selects no parts");
-    }
-
-    /// The projection read applies the filter in PREWHERE, and the reader fills the defaults of missing columns after it.
-    const auto & parts_to_read = parent_reading_select_result->parts_with_ranges;
-    if (has_filter && QueryPlanOptimizations::hasStatefulDefaultOfMissingColumns(*reading, parts_to_read, required_columns))
-        return reject_all("a column with a stateful default is missing in some part, and the filter would run before the default");
-
-    PartitionIdToMaxBlockPtr max_added_blocks = getMaxAddedBlocks(reading);
-
-    auto logger = getLogger("optimizeUseNormalProjections");
-
     auto has_all_required_columns = [&](const ProjectionDescription * projection)
     {
         for (const auto & col : required_columns)
@@ -528,6 +504,54 @@ UseProjectionsResult optimizeUseNormalProjections(
         return std::ranges::all_of(
             reading->getColumnsReadLazily(), [&](const auto & column) { return projection->sample_block.findColumnOrSubcolumnByName(column).has_value(); });
     };
+
+    const auto & query_info = reading->getQueryInfo();
+    bool used_fast_parent_parts = false;
+    /// Even over the row limit, this is the analysis the read executes with: the projections below prune it, not a copy of it.
+    auto parent_reading_select_result = reading->getAnalyzedResult();
+    if (!parent_reading_select_result
+        && context->getSettingsRef()[Setting::prefer_optimize_projection]
+        && !context->getSettingsRef()[Setting::preferred_optimize_projection_name].value.empty()
+        && !hypothetical
+        && !reading->hasLazilyReadColumns()
+        && normal_projections.size() == 1
+        && !(need_parent_part_offset && !normal_projections.front()->with_parent_part_offset)
+        && has_all_required_columns(normal_projections.front()))
+    {
+        if (auto pruned = reading->selectPartsBeforePrimaryKeyForProjection())
+        {
+            if (QueryPlanOptimizations::allPartsCoveredByProjection(
+                    pruned->parts_with_ranges,
+                    *normal_projections.front(),
+                    metadata,
+                    reading->getMutationsSnapshot(),
+                    required_columns))
+            {
+                parent_reading_select_result = std::move(pruned);
+                used_fast_parent_parts = true;
+            }
+        }
+    }
+    if (!parent_reading_select_result)
+        parent_reading_select_result = reading->selectRangesToRead();
+    if (hypothetical)
+        hypothetical->outcome.parent_read = parent_reading_select_result->parts_with_ranges;
+
+    if (!relax_projection_checks)
+    {
+        /// /// Nothing to read. Ignore projections.
+        if (parent_reading_select_result->parts_with_ranges.empty())
+            return reject_all("the read selects no parts");
+    }
+
+    /// The projection read applies the filter in PREWHERE, and the reader fills the defaults of missing columns after it.
+    const auto & parts_to_read = parent_reading_select_result->parts_with_ranges;
+    if (has_filter && QueryPlanOptimizations::hasStatefulDefaultOfMissingColumns(*reading, parts_to_read, required_columns))
+        return reject_all("a column with a stateful default is missing in some part, and the filter would run before the default");
+
+    PartitionIdToMaxBlockPtr max_added_blocks = getMaxAddedBlocks(reading);
+
+    auto logger = getLogger("optimizeUseNormalProjections");
 
     auto projection_sort_order_useful = [&](const ProjectionDescription * projection)
     {
@@ -788,7 +812,7 @@ UseProjectionsResult optimizeUseNormalProjections(
     /// the parent analysis has already applied the skip indexes. Check the flag the analysis recorded,
     /// so that such reads do not run the skip indexes a second time.
     const double refine_above = static_cast<double>(parent_reading_marks) * ratio;
-    const bool refine = beats_parent(*best_candidate) && static_cast<double>(best_candidate->sum_marks) > refine_above;
+    const bool refine = !used_fast_parent_parts && beats_parent(*best_candidate) && static_cast<double>(best_candidate->sum_marks) > refine_above;
     /// `EXPLAIN WHATIF` also weighs the other mark counts that its projection can have, so it needs the refined estimate always
     if (!relax_projection_checks
         && (refine || hypothetical)
@@ -1129,7 +1153,8 @@ UseProjectionsResult optimizeUseNormalProjections(
     }
 
     /// Filter out parts in parent_ranges that overlap with those already read by the best candidate projection
-    filterPartsByProjection(*parent_reading_select_result, best_candidate->parent_parts);
+    if (!used_fast_parent_parts)
+        filterPartsByProjection(*parent_reading_select_result, best_candidate->parent_parts);
 
     if (!query_info.is_internal && context->hasQueryContext())
     {

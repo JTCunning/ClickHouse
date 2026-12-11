@@ -111,6 +111,13 @@ void recordHypotheticalOutcome(
 size_t filterPartsByProjection(
     ReadFromMergeTree::AnalysisResult & reading_select_result, const UnorderedSetWithMemoryTracking<const IMergeTreeDataPart *> & valid_parts);
 
+bool allPartsCoveredByProjection(
+    const RangesInDataParts & parts_with_ranges,
+    const ProjectionDescription & projection,
+    const StorageMetadataPtr & parent_metadata,
+    const MergeTreeData::MutationsSnapshotPtr & parent_mutations_snapshot,
+    const Names & required_column_names);
+
 /// This function fills ProjectionCandidate structure for specified projection.
 /// It returns false if for some reason we cannot read from projection.
 /// `parent_mutations_snapshot` is the snapshot of the parent read: a part with a pending
