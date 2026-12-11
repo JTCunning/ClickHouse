@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-11T13:53:39Z",
+  "updated": "2026-12-11T13:54:18Z",
   "repo": "JTCunning/ClickHouse",
   "research_branch": "lilred-research",
   "statuses": {
@@ -658,7 +658,8 @@
       "issue": 32,
       "pr_text": "prs/lc-write-granule-keys.md",
       "ab_plan": "ab-plans/lc-write-granule-keys.md",
-      "report": "reports/2026-12-11-lc-write-granule-keys.md"
+      "report": "reports/2026-12-11-lc-write-granule-keys.md",
+      "results": "https://github.com/JTCunning/ClickHouse/issues/32#issuecomment-7622656279"
     }
   ]
 }
