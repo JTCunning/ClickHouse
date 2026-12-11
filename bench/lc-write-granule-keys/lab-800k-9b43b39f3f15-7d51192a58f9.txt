@@ -1,0 +1,8 @@
+| Case | A median s | A min-max | B median s | B min-max | B vs A | paired rounds B<A | parts byte-identical |
+|---|---|---|---|---|---|---|---|
+| merge_samples_wide | 0.735 | 0.669-0.864 | 0.694 | 0.639-0.833 | -5.6% | 10/11 | True |
+| merge_samples_compact | 1.174 | 1.108-1.380 | 1.146 | 1.083-1.305 | -2.4% | 6/11 | True |
+| merge_tags | 0.444 | 0.406-0.529 | 0.443 | 0.406-0.521 | -0.2% | 6/11 | True |
+| merge_logs | 0.729 | 0.699-0.781 | 0.741 | 0.718-0.949 | +1.6% | 2/11 | True |
+| insert_samples | 1.263 | 1.089-1.529 | 1.113 | 1.045-1.375 | -11.9% | 10/11 | True |
+| insert_samples_small_blocks | 0.270 | 0.251-0.330 | 0.265 | 0.255-0.308 | -1.9% | 6/11 | True |
