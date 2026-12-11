@@ -138,7 +138,14 @@ bool TimeSeriesSettings::hasBuiltin(std::string_view name)
 
 bool TimeSeriesSettings::isRecentSamplesTargetEnabled() const
 {
-    return (*this)[TimeSeriesSetting::recent_samples_ttl_seconds] != 0;
+    return ((*this)[TimeSeriesSetting::version] < TimeSeriesVersion::MIN_WITH_RECENT_SAMPLES_PROJECTION)
+        && ((*this)[TimeSeriesSetting::recent_samples_ttl_seconds] != 0);
+}
+
+bool TimeSeriesSettings::hasRecentSamplesProjection() const
+{
+    return ((*this)[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_RECENT_SAMPLES_PROJECTION)
+        && ((*this)[TimeSeriesSetting::recent_samples_ttl_seconds] != 0);
 }
 
 bool TimeSeriesSettings::isTimeRangesTargetEnabled() const
@@ -238,7 +245,7 @@ void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
         check_tags_cache_setting_is_not_enabled("tags_deduplication_cache_expiration_seconds", settings[TimeSeriesSetting::tags_deduplication_cache_expiration_seconds]);
     }
 
-    if (!settings.isRecentSamplesTargetEnabled())
+    if (!settings.isRecentSamplesTargetEnabled() && !settings.hasRecentSamplesProjection())
     {
         /// Settings of the recent samples table make no sense without the table itself.
         if (settings[TimeSeriesSetting::recent_samples_partition_by].value)
@@ -250,6 +257,15 @@ void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
                 throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
                     "Setting `{}` requires `recent_samples_ttl_seconds` to be set to a non-zero value", setting_name);
         }
+    }
+    else if (settings.hasRecentSamplesProjection())
+    {
+        if (settings[TimeSeriesSetting::recent_samples_partition_by].value)
+            throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                "Setting `recent_samples_partition_by` cannot be used when recent samples are stored in a projection");
+        if (settings.isChanged("recent_samples_bucket_step_seconds"))
+            throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                "Setting `recent_samples_bucket_step_seconds` cannot be used when recent samples are stored in a projection");
     }
 
     /// The time range of a time series is stored in the "time ranges" table, tables of earlier versions store it in the "tags" table

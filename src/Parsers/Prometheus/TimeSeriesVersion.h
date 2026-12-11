@@ -128,11 +128,13 @@ namespace TimeSeriesVersion
     /// The earlier versions store one row per time series, and versions 8 to 12 can have the "time ranges" target table.
     constexpr UInt64 MIN_WITH_BUCKETED_TAGS = 13;
 
+    constexpr UInt64 MIN_WITH_RECENT_SAMPLES_PROJECTION = 15;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 13;
+    constexpr UInt64 LATEST = 15;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -146,6 +148,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
     static_assert((MIN_WITH_TIME_RANGES_TARGET <= MIN_WITH_BUCKETED_TAGS) && (MIN_WITH_BUCKETED_TAGS <= LATEST));
+    static_assert(MIN_WITH_RECENT_SAMPLES_PROJECTION <= LATEST);
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);

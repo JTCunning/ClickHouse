@@ -98,6 +98,9 @@ bool hasExplicitTimeSeriesRecentSamplesTTL(const ASTCreateQuery & query)
 
 bool isTimeSeriesRecentSamplesTargetEnabled(const ASTCreateQuery & query, bool for_restore)
 {
+    if (getTimeSeriesVersion(query) >= TimeSeriesVersion::MIN_WITH_RECENT_SAMPLES_PROJECTION)
+        return false;
+
     /// The stored definition of an existing table declares the target by its RECENT SAMPLES clauses.
     if (hasTimeSeriesTargetDefinition(query, ViewTarget::RecentSamples) && !hasExplicitTimeSeriesRecentSamplesTTL(query))
         return true;

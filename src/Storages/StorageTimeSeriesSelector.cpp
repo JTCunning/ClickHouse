@@ -1411,6 +1411,12 @@ void StorageTimeSeriesSelector::readImpl(
     ContextPtr interpreter_context = modified_context;
     applySettingsForSelectIDsQuery(*modified_context);
 
+    if (time_series_settings->hasRecentSamplesProjection()
+        && !context->getSettingsRef()[Setting::time_series_prefer_recent_samples_table])
+    {
+        modified_context->setSetting("optimize_use_projections", false);
+    }
+
     if (!context->getSettingsRef().isChanged("merge_tree_min_bytes_for_concurrent_read"))
         modified_context->setSetting("merge_tree_min_bytes_for_concurrent_read", UInt64{4 * 1024 * 1024});
 
