@@ -1,6 +1,6 @@
 # Write `LowCardinality` granules without building a throwaway dictionary
 
-**Branch:** [`lilred-perf-lc-write-granule-keys`](https://github.com/ClickHouse/ClickHouse/compare/master...JTCunning:ClickHouse:lilred-perf-lc-write-granule-keys) @ `db563e62364` (base master `9b43b39f3f15`) · fork issue #32 · A/B plan: `ab-plans/lc-write-granule-keys.md` · report: `reports/2026-12-11-lc-write-granule-keys.md`
+**Branch:** [`lilred-perf-lc-write-granule-keys`](https://github.com/ClickHouse/ClickHouse/compare/master...JTCunning:ClickHouse:lilred-perf-lc-write-granule-keys) @ `177c0465e08` (base master `9b43b39f3f15`) · fork issue #32 · A/B plan: `ab-plans/lc-write-granule-keys.md` · report: `reports/2026-12-11-lc-write-granule-keys.md`
 
 <!-- upstream:start (the PR body is everything between these markers; the title is the heading above) -->
 ### Changelog category (leave one):
@@ -37,14 +37,18 @@ Other shapes, one thread: m1–m3 merge 8 parts (`OPTIMIZE … FINAL`, 11 interl
 
 Every part written by m1–m3, by the m3 merge into a Compact part and by two inserts of samples has the same `hash_of_all_files` on both builds; the replayed inner tables are identical. Costs: none measured; the tags table's merges moved +3.6% (0.006 µs per sample), within noise.
 
-Tests: the gtest `SerializationLowCardinality.RangeIsWrittenAsItsCompactedColumn` serializes ranges of `LowCardinality(String)`, `(Nullable(String))` and `(Float64)` columns (whole columns, short ranges of a 300-key dictionary, only default keys, 254 and 255 regular keys, sorted and unsorted positions, `-0.0` next to `0.0`) without a part dictionary and with 4 and 8192 keys, and compares the streams byte for byte with those of the column `cutAndCompact` makes of each range, and the index type with its index type. Floats taken off the old path or a fixed 64-bit index fail it. `06145_low_cardinality_write_granule_keys` reads back Compact and Wide parts, a 50-key part dictionary, blocks sharing a Wide part's dictionary, a merge and `remote()`; it passes on master too.
+Tests: the gtest `SerializationLowCardinality.RangeIsWrittenAsItsCompactedColumn` serializes ranges of `LowCardinality(String)`, `(Nullable(String))` and `(Float64)` columns (8- and 16-bit positions, whole columns, short ranges of a 300-key dictionary, only default keys, 254 and 255 regular keys, sorted and unsorted positions, `-0.0` next to `0.0`) without a part dictionary and with 4 and 8192 keys, and compares the streams byte for byte with those of the column `cutAndCompact` makes of each range, and the index type with its index type. Floats taken off the old path or a fixed 64-bit index fail it. `06145_low_cardinality_write_granule_keys` reads back Compact and Wide parts, a 50-key part dictionary, blocks sharing a Wide part's dictionary, a merge and `remote()`; it passes on master too.
 
 Related: https://github.com/ClickHouse/ClickHouse/pull/122847 makes the remap of `cutAndCompact` one pass; this PR stops calling `cutAndCompact` when writing, so the two don't overlap in code.
+Related: https://github.com/ClickHouse/ClickHouse/issues/131684 (closed without a fix): a `-0.0` key of a `LowCardinality(Float*)` column is written as `0.0`; float keys keep `cutAndCompact`, so that stays as it is.
 <!-- upstream:end -->
 
 <details>
 <summary>Self-review (lil red)</summary>
 
-Pending: preflight review rounds, the bench numbers (W1, C1, C2, SETUP_LINE) and the perf XML line.
+- Round 1 (independent review, code reading only while the ingest A/B ran): ⚠️ Request changes, one Major: no test failed when the written bytes differ (key order, index width, the float branch), and the stateless test's float lines could not catch the float branch (every reader re-inserts keys into a `ColumnUnique`, which folds `-0.0`). Fixed: the gtest `RangeIsWrittenAsItsCompactedColumn`; mutants without the float branch (`4c6a9b4fd5b7`) and with a fixed 64-bit index (`0056838679e6`) fail it; the toothless float lines left the stateless test. Nits taken: a range bounds check in `compactRange` (base threw from `cut`), changelog wording (float exception, "byte-identical to earlier versions").
+- Round 2 (binaries allowed): no Blocker or Major in the code. Its own checks: Native output of 24 shapes and `hash_of_all_files` of 3 MergeTree scenarios identical on base and branch; a hash-path shape (8,192-row blocks sharing a 100k-key dictionary, ~10 keys per block) 32 → 26 ms of serialization. Formal item taken: link the tracked `-0.0` issue 131684 (closed without a fix), which the float branch keeps as it is. Nit taken: an 8-bit-position column in the gtest.
+- Not run here: sanitizer builds (CI's ASan/UBSan/MSan run the gtest and 06145), the DWARF input format (no Rust in this build; its name tables have no duplicates, by reading).
+- Rebase note for James: master's `DataTypePtr` change (865619a61c7, after the base) touches both C++ files away from these hunks; `git merge-tree` with master `2d56564c660` is clean, and the gtest gets its types from `DataTypeFactory`, so it compiles with either pointer type.
 
 </details>

@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-07T10:00:30Z",
+  "updated": "2026-12-11T13:53:39Z",
   "repo": "JTCunning/ClickHouse",
   "research_branch": "lilred-research",
   "statuses": {
@@ -628,6 +628,37 @@
       "results": "https://github.com/JTCunning/ClickHouse/issues/31#issuecomment-7458193569",
       "upstream_pr": 138159,
       "submitted_head": "aeb2c19de5e"
+    },
+    {
+      "slug": "lc-write-granule-keys",
+      "priority": 18,
+      "status": "ready-to-submit",
+      "title": "Write `LowCardinality` granules without building a throwaway dictionary",
+      "branch": "lilred-perf-lc-write-granule-keys",
+      "summary": "built: TimeSeries remote-write ingest -1.7% server CPU per sample (6/6 pairs), samples merges -3.0%, LowCardinality(UUID) insert -9.3%; parts byte-identical",
+      "claim": "Every LowCardinality granule is written without inserting its keys into a throwaway ColumnUnique: remote-write ingest CPU per sample -1.5..-3%, PromQL reads flat, written bytes identical to master; LowCardinality merges and inserts -2..-6%, low_cardinality_insert.xml new query -3..-8%.",
+      "perf_tests": [
+        "tests/performance/low_cardinality_insert.xml"
+      ],
+      "guard_perf_tests": [],
+      "tests": {
+        "stateless": [
+          "06145_low_cardinality_write_granule_keys"
+        ],
+        "also_run": [
+          "275 tests named *low_cardinality* / *lowcardinality* (260 pass, 8 skipped, 7 fail the same way on A: environment)"
+        ],
+        "integration": [],
+        "gtest_filter": "SerializationLowCardinality.*"
+      },
+      "pass_if": "06145 passes on B and on A (kind A, same output as master). gtest SerializationLowCardinality.* passes; mutants without the float branch or with a fixed 64-bit index fail RangeIsWrittenAsItsCompactedColumn. timeseries-ab-bench --mode both: server CPU per sample lower on B in the paired passes, reads not slower, equivalence gate passes. perf.py on low_cardinality_insert.xml: the LowCardinality(UUID) insert faster, the plain UUID control unchanged. Lab: parts byte-identical (hash_of_all_files).",
+      "notes": "Run here 2026-12-11 (results comment on #32): pass. Bench on 2ab467827549 (same algorithm before a range check and comment fixes), tests and perf XML on db563e62364e; head 177c0465e08 adds an 8-bit-position gtest column. The bench's write test is unpaired (p 0.39 over 6 vs 6 cells: two pairs ran ~16% slower on both arms); every pair moved -1.2..-3.0%. Preflight: round 1 one Major (byte-level test, answered by the gtest), round 2 no Blocker/Major in the code (link to issue 131684 and an 8-bit gtest column taken). Merges cleanly with master 2d56564c660; 06145 free there. Master's DataTypePtr change (865619a61c7) is after the base but away from these hunks; the gtest uses DataTypeFactory. Open upstream PR 122847 (one-pass mapUniqueIndexImplRef) is handoff idea 1; no code overlap. Open 130221 adds a marker in the same serializer function: a textual conflict is possible if it merges first.",
+      "base": "9b43b39f3f15e9588d9b9198f1e7782e64c40bd9",
+      "head": "177c0465e08",
+      "issue": 32,
+      "pr_text": "prs/lc-write-granule-keys.md",
+      "ab_plan": "ab-plans/lc-write-granule-keys.md",
+      "report": "reports/2026-12-11-lc-write-granule-keys.md"
     }
   ]
 }

@@ -1,7 +1,7 @@
 # Writing LowCardinality granules without a throwaway dictionary (handoff #32)
 
 **Verdict:** Worth submitting: ready-to-submit pending James. Remote-write ingest used 1.7% less server CPU per sample (18.68 → 18.36 µs; lower in each of the 6 core-swapped pairs, −1.2..−3.0%, write A/A spread 0.56%; the bench's unpaired test says p 0.39, "no significant change"), the samples-table merges 3.0% less, PromQL reads unchanged, and every part written is byte-identical to master's. A `LowCardinality(UUID)` insert in 256-row granules is 9.3% faster (`perf.py`), merges of other `LowCardinality` shapes 2.7–5.6% faster.
-**Task:** 2026-11-25-handoff-skip-throwaway-cutandcompact-in, [fork issue #32](https://github.com/JTCunning/ClickHouse/issues/32) · **Build:** local, non-LTO, non-PGO builds of master `9b43b39f3f15` (A) and `lilred-perf-lc-write-granule-keys` @ `db563e62364` (B: tests, perf XML, gtests; the ingest A/B ran on `2ab467827549`, the same algorithm before a range check and comment fixes, and the lab on the code commit `6f7d35309c99`), clang 23, x86-64, 16 vCPU · **Date:** 2026-12-11
+**Task:** 2026-11-25-handoff-skip-throwaway-cutandcompact-in, [fork issue #32](https://github.com/JTCunning/ClickHouse/issues/32) · **Build:** local, non-LTO, non-PGO builds of master `9b43b39f3f15` (A) and `lilred-perf-lc-write-granule-keys` @ `177c0465e08` (the head; the tests and the perf XML ran on `db563e62364e`, the same server code, and the head adds one gtest column; the ingest A/B ran on `2ab467827549`, the same algorithm before a range check and comment fixes, and the lab on the code commit `6f7d35309c99`), clang 23, x86-64, 16 vCPU · **Date:** 2026-12-11
 **A/B plan:** [ab-plans/lc-write-granule-keys.md](../ab-plans/lc-write-granule-keys.md) · **Branch:** [`lilred-perf-lc-write-granule-keys`](https://github.com/ClickHouse/ClickHouse/compare/master...JTCunning:ClickHouse:lilred-perf-lc-write-granule-keys) · **PR text:** [prs/lc-write-granule-keys.md](../prs/lc-write-granule-keys.md)
 
 ## What happens (plain language)
@@ -81,9 +81,10 @@ python3 /root/nerve-workspace/research/bench/lc-write-granule-keys/lab.py run bu
 ## Tests run
 
 - `06145_low_cardinality_write_granule_keys` (kind A, same as master): 10 of 10 on B (`db563e62364e`) and 10 of 10 on A, through `branch_tests.sh` (real `clickhouse-test`, random settings, 3 parallel copies).
-- gtest `SerializationLowCardinality.*` (3 tests, the new `RangeIsWrittenAsItsCompactedColumn` among them) passes on B. Mutants, built here and not pushed: floats taken off the old path (`4c6a9b4fd5b7`) and a fixed 64-bit index type (`0056838679e6`) each fail `RangeIsWrittenAsItsCompactedColumn`.
+- gtest `SerializationLowCardinality.*` (3 tests, the new `RangeIsWrittenAsItsCompactedColumn` among them) passes on B and on the head `177c0465e080` (with an 8-bit-position column added after review round 2). Mutants, built here and not pushed: floats taken off the old path (`4c6a9b4fd5b7`) and a fixed 64-bit index type (`0056838679e6`) each fail `RangeIsWrittenAsItsCompactedColumn`.
 - Neighbours: the 275 in-tree tests named `*low_cardinality*` / `*lowcardinality*` on B (on the code commit `6f7d35309c99`): 260 pass, 8 skipped (no shard cluster), 7 fail the same way on A (iceberg, PostgreSQL, external `GROUP BY`, two join tests: environment).
 - CI's C++ style check on the head: no hits.
+- Preflight: round 1 ⚠️ one Major (no byte-level test; answered by the gtest), round 2 no Blocker or Major in the code, one formal item (link the tracked `-0.0` issue 131684, done in the PR text) and one nit (8-bit positions in the gtest, done).
 - `git merge-tree --write-tree origin/master` (master `2d56564c660`): clean; `06145` is free on master. Master's `make_intrusive` change to `DataTypePtr` (865619a61c7, after the base) touches both changed C++ files away from these hunks; the new gtest takes its types from `DataTypeFactory`, so it compiles either way.
 
 ## Recommendation
