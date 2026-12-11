@@ -547,6 +547,128 @@ namespace
             return mapIndexWithAdditionalKeys(*data_uint64, dict_size);
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Indexes column for mapIndexWithAdditionalKeys must be UInt, got {}", column.getName());
     }
+
+    struct CompactedRange
+    {
+        ColumnPtr keys;
+        ColumnPtr indexes;
+    };
+
+    template <typename IndexType>
+    ColumnPtr narrowIndexes(const PaddedPODArray<UInt64> & indexes)
+    {
+        auto res = ColumnVector<IndexType>::create(indexes.size());
+        auto & res_data = res->getData();
+        for (size_t row = 0; row < indexes.size(); ++row)
+            res_data[row] = static_cast<IndexType>(indexes[row]);
+        return res;
+    }
+
+    template <typename T>
+    CompactedRange compactRangeImpl(const ColumnLowCardinality & column, const PaddedPODArray<T> & indexes, size_t offset, size_t limit)
+    {
+        const auto & dictionary = column.getDictionary();
+        const UInt64 num_special_keys = dictionary.getNestedTypeDefaultValueIndex() + 1;
+
+        /// The position in `dictionary` of each key of the result.
+        auto used_positions = ColumnUInt64::create();
+        auto & used = used_positions->getData();
+        for (UInt64 position = 0; position < num_special_keys; ++position)
+            used.push_back(position);
+
+        const T * data = indexes.data() + offset;
+        PaddedPODArray<UInt64> new_indexes(limit);
+
+        /// `new_index_of(position)` is the slot of the new index of a regular position, 0 until it is numbered.
+        auto renumber = [&](auto && new_index_of)
+        {
+            for (size_t row = 0; row < limit; ++row)
+            {
+                const T position = data[row];
+                if (row && position == data[row - 1])
+                    new_indexes[row] = new_indexes[row - 1];
+                else if (position < num_special_keys)
+                    new_indexes[row] = position;
+                else
+                {
+                    UInt64 & new_index = new_index_of(position);
+                    if (!new_index)
+                    {
+                        new_index = used.size();
+                        used.push_back(position);
+                    }
+                    new_indexes[row] = new_index;
+                }
+            }
+        };
+
+        if (std::is_sorted(data, data + limit))
+        {
+            /// Rows sorted by position, as a sorting key column written by a merge: a position not in the previous row is new.
+            UInt64 not_numbered = 0;
+            renumber([&](T) -> UInt64 & { return not_numbered = 0; });
+        }
+        else if (dictionary.size() <= limit)
+        {
+            PaddedPODArray<UInt64> new_index_of_position(dictionary.size(), 0);
+            renumber([&](T position) -> UInt64 & { return new_index_of_position[position]; });
+        }
+        else
+        {
+            /// The dictionary may be shared and much larger than the range.
+            HashMap<T, UInt64> new_index_of_position(limit);
+            renumber([&](T position) -> UInt64 &
+            {
+                typename HashMap<T, UInt64>::LookupResult it;
+                bool inserted;
+                new_index_of_position.emplace(position, it, inserted);
+                if (inserted)
+                    it->getMapped() = 0;
+                return it->getMapped();
+            });
+        }
+
+        /// The type `ColumnUnique::uniqueInsertRangeFrom` returns: the narrowest one whose maximum is at least the number of keys.
+        const size_t num_keys = used.size();
+        ColumnPtr res_indexes;
+        if (num_keys <= std::numeric_limits<UInt8>::max())
+            res_indexes = narrowIndexes<UInt8>(new_indexes);
+        else if (num_keys <= std::numeric_limits<UInt16>::max())
+            res_indexes = narrowIndexes<UInt16>(new_indexes);
+        else if (num_keys <= std::numeric_limits<UInt32>::max())
+            res_indexes = narrowIndexes<UInt32>(new_indexes);
+        else
+            res_indexes = narrowIndexes<UInt64>(new_indexes);
+
+        return {dictionary.getNestedColumn()->index(*used_positions, 0), std::move(res_indexes)};
+    }
+
+    /// The keys and the indexes of `column.cutAndCompact(offset, limit)`: the special keys (NULL and the default) at their
+    /// positions, then the other keys of the rows in the order of their first row. `cutAndCompact` inserts the keys into a
+    /// new `ColumnUnique`, which hashes each of them into a reverse index that nothing reads. The keys of a dictionary are
+    /// distinct, so it is enough to renumber the positions the rows use. Not for float keys: `ColumnUnique` makes one key
+    /// of `-0.0` and `0.0` when it inserts a range, while a dictionary filled one value at a time keeps both.
+    CompactedRange compactRange(const ColumnLowCardinality & column, size_t offset, size_t limit)
+    {
+        const IColumn & indexes = column.getIndexes();
+        if (offset > indexes.size() || limit > indexes.size() - offset)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Range [{}, {}) is out of bounds of a LowCardinality column of {} rows",
+                offset, offset + limit, indexes.size());
+
+        switch (column.getSizeOfIndexType())
+        {
+            case sizeof(UInt8):
+                return compactRangeImpl(column, assert_cast<const ColumnUInt8 &>(indexes).getData(), offset, limit);
+            case sizeof(UInt16):
+                return compactRangeImpl(column, assert_cast<const ColumnUInt16 &>(indexes).getData(), offset, limit);
+            case sizeof(UInt32):
+                return compactRangeImpl(column, assert_cast<const ColumnUInt32 &>(indexes).getData(), offset, limit);
+            case sizeof(UInt64):
+                return compactRangeImpl(column, assert_cast<const ColumnUInt64 &>(indexes).getData(), offset, limit);
+            default:
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of index type for ColumnLowCardinality: {}", column.getSizeOfIndexType());
+        }
+    }
 }
 
 void SerializationLowCardinality::serializeBinaryBulkWithMultipleStreams(
@@ -588,9 +710,20 @@ void SerializationLowCardinality::serializeBinaryBulkWithMultipleStreams(
     if (need_update_dictionary)
         global_dictionary = DataTypeLowCardinality::createColumnUnique(*dictionary_type);
 
-    auto sub_column = low_cardinality_column.cutAndCompact(offset, limit);
-    ColumnPtr positions = sub_column->getIndexesPtr();
-    ColumnPtr keys = sub_column->getDictionary().getNestedColumn();
+    ColumnPtr positions;
+    ColumnPtr keys;
+    if (isFloat(removeNullable(dictionary_type)))
+    {
+        auto sub_column = low_cardinality_column.cutAndCompact(offset, limit);
+        positions = sub_column->getIndexesPtr();
+        keys = sub_column->getDictionary().getNestedColumn();
+    }
+    else
+    {
+        auto compacted = compactRange(low_cardinality_column, offset, limit);
+        positions = std::move(compacted.indexes);
+        keys = std::move(compacted.keys);
+    }
 
     if (settings.low_cardinality_max_dictionary_size)
     {
