@@ -73,6 +73,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsUInt64 recent_samples_bucket_step_seconds;
     extern const TimeSeriesSettingsUInt64 recent_samples_ttl_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
+    extern const TimeSeriesSettingsASTFunction samples_partition_by;
     extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
     extern const TimeSeriesSettingsMap tags_to_columns;
 }
@@ -1414,7 +1415,7 @@ void StorageTimeSeriesSelector::readImpl(
     if (time_series_settings->hasRecentSamplesProjection())
     {
         static constexpr Int64 max_recent_projection_window_seconds = 9 * 3600;
-        const bool default_daily_samples_partition = !(*time_series_settings)[TimeSeriesSetting::samples_partition_by].changed;
+        const bool default_daily_samples_partition = !(*time_series_settings)[TimeSeriesSetting::samples_partition_by].value;
 
         if (!recent_samples_ttl_seconds
             || !context->getSettingsRef()[Setting::time_series_prefer_recent_samples_table]
