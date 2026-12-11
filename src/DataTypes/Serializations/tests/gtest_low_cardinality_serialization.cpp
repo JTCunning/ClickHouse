@@ -1,4 +1,6 @@
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/IColumn.h>
+#include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -40,7 +42,7 @@ struct Streams
     std::string indexes;
 };
 
-Streams serialize(const DataTypePtr & type, const IColumn & column, size_t max_dictionary_size)
+Streams serialize(const DataTypePtr & type, const IColumn & column, size_t max_dictionary_size, size_t offset = 0, size_t limit = 0)
 {
     WriteBufferFromOwnString keys;
     WriteBufferFromOwnString indexes;
@@ -51,7 +53,7 @@ Streams serialize(const DataTypePtr & type, const IColumn & column, size_t max_d
     settings.low_cardinality_use_single_dictionary_for_part = false;
     ISerialization::SerializeBinaryBulkStatePtr state;
     serialization->serializeBinaryBulkStatePrefix(column, settings, state);
-    serialization->serializeBinaryBulkWithMultipleStreams(column, 0, column.size(), settings, state);
+    serialization->serializeBinaryBulkWithMultipleStreams(column, offset, limit ? limit : column.size() - offset, settings, state);
     serialization->serializeBinaryBulkStateSuffix(settings, state);
     keys.finalize();
     indexes.finalize();
@@ -177,4 +179,79 @@ TEST(SerializationLowCardinality, IndexPastTheKeysIsRejected)
             streams.indexes[streams.indexes.size() - index_width + i] = static_cast<char>(num_keys >> (8 * i));
         expectIncorrectData(type, streams, rows);
     });
+}
+
+/// A range of rows is written as the column `cutAndCompact` makes of it: the same keys in the same order, the same
+/// positions and the same index type, also for a range of a dictionary much larger than it, for sorted positions, and for
+/// `-0.0` next to `0.0` in a float dictionary (one key once compacted).
+TEST(SerializationLowCardinality, RangeIsWrittenAsItsCompactedColumn)
+{
+    MainThreadStatus::getInstance();
+
+    auto make_column = [](const DataTypePtr & type, size_t rows, auto && value_of_row)
+    {
+        auto column = type->createColumn();
+        for (size_t row = 0; row < rows; ++row)
+            column->insert(value_of_row(row));
+        return column;
+    };
+
+    const auto & factory = DataTypeFactory::instance();
+    const DataTypePtr string_type = factory.get("LowCardinality(String)");
+    const DataTypePtr nullable_type = factory.get("LowCardinality(Nullable(String))");
+    const DataTypePtr float_type = factory.get("LowCardinality(Float64)");
+
+    std::vector<std::pair<DataTypePtr, MutableColumnPtr>> columns;
+    /// 300 keys and the default in no order.
+    columns.emplace_back(string_type, make_column(string_type, 600, [](size_t row)
+        { return Field(row % 11 == 0 ? String() : std::to_string(row * 7 % 300)); }));
+    /// 19 keys and the default: 8-bit positions.
+    columns.emplace_back(string_type, make_column(string_type, 600, [](size_t row)
+        { return Field(row % 20 == 0 ? String() : std::to_string(row * 7 % 20)); }));
+    /// Two defaults, then 299 keys in the order of their positions.
+    columns.emplace_back(string_type, make_column(string_type, 600, [](size_t row)
+        { return Field(row < 2 ? String() : "k" + std::to_string(row / 2)); }));
+    columns.emplace_back(nullable_type, make_column(nullable_type, 600, [](size_t row)
+        { return row % 5 == 0 ? Field() : Field(row % 7 == 0 ? String() : std::to_string(row * 7 % 300)); }));
+    columns.emplace_back(float_type, make_column(float_type, 60, [](size_t row)
+        {
+            switch (row % 5)
+            {
+                case 0: return Field(-0.0);
+                case 1: return Field(0.0);
+                case 2: return Field(std::numeric_limits<double>::quiet_NaN());
+                default: return Field(static_cast<double>(row));
+            }
+        }));
+
+    /// The float dictionary holds `-0.0` apart from the default `0.0`.
+    ASSERT_EQ(assert_cast<const ColumnLowCardinality &>(*columns.back().second).getDictionary().size(), 27u);
+
+    for (const auto & [type, column_ptr] : columns)
+    {
+        const auto & column = assert_cast<const ColumnLowCardinality &>(*column_ptr);
+        const size_t rows = column.size();
+        /// The whole column, short ranges of a large dictionary, only defaults, and ranges of 254 and 255 regular keys.
+        for (auto [offset, limit] : std::vector<std::pair<size_t, size_t>>{{0, rows}, {1, 7}, {rows - 3, 3}, {0, 2}, {2, 508}, {2, 510}})
+        {
+            if (offset + limit > rows)
+                continue;
+            for (size_t max_dictionary_size : {0, 4, 8192})
+            {
+                SCOPED_TRACE(fmt::format("{}, rows [{}, {}), max dictionary size {}", type->getName(), offset, offset + limit, max_dictionary_size));
+                auto compacted = column.cutAndCompact(offset, limit);
+                auto expected = serialize(type, *compacted, max_dictionary_size);
+                auto streams = serialize(type, column, max_dictionary_size, offset, limit);
+                ASSERT_EQ(streams.keys, expected.keys);
+                ASSERT_EQ(streams.indexes, expected.indexes);
+
+                /// Without a dictionary for the part the positions are written as they are, in the type `cutAndCompact` picked.
+                if (max_dictionary_size == 0)
+                {
+                    const UInt64 index_type = unalignedLoadLittleEndian<UInt64>(streams.indexes.data());
+                    ASSERT_EQ(1ULL << (index_type & 0xff), compacted->getSizeOfIndexType());
+                }
+            }
+        }
+    }
 }
