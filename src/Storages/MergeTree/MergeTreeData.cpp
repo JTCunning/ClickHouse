@@ -367,6 +367,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 dead_blobs_to_delay_insert;
     extern const MergeTreeSettingsUInt64 index_granularity;
     extern const MergeTreeSettingsUInt64 index_granularity_bytes;
+    extern const MergeTreeSettingsUInt64 min_compress_block_size;
     extern const MergeTreeSettingsString partition_tier_rollup_policy;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsUInt64 max_avg_part_size_for_too_many_parts;
@@ -16798,7 +16799,11 @@ MergeTreeSettingsPtr MergeTreeData::getSettingsForPartition(const MergeTreeParti
     if (tier_spec.index_granularity)
         overrides.emplace_back("index_granularity", Field{*tier_spec.index_granularity});
     if (tier_spec.index_granularity_bytes)
+    {
         overrides.emplace_back("index_granularity_bytes", Field{*tier_spec.index_granularity_bytes});
+        if (*tier_spec.index_granularity_bytes <= 65536 && (*data_settings)[MergeTreeSetting::min_compress_block_size] == 0)
+            overrides.emplace_back("min_compress_block_size", Field{std::max<UInt64>(8192, *tier_spec.index_granularity_bytes / 4)});
+    }
     return getSettings(&overrides);
 }
 

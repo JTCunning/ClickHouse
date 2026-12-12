@@ -11,7 +11,7 @@ min_time	SimpleAggregateFunction(min, DateTime64(3))
 max_time	SimpleAggregateFunction(max, DateTime64(3))
 _tier	UInt8
 --- 2. Ingest tier routing and per-tier index granularity (marks)
-0-	1	300	3
+0-	1	300	6
 2-	1	300	2
 --- 3. Cross-partition compaction 0 -> 1 -> 2, per-tier marks, pruning, and restart
 0-2025061000	200	3

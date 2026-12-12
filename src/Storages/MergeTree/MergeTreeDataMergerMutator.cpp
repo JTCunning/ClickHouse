@@ -411,6 +411,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
                 UInt8 src_tier = 0;
                 UInt64 parent_window_id = 0;
                 PartsRange parts;
+                std::unordered_set<UInt64> distinct_windows;
                 size_t total_size = 0;
                 size_t total_rows = 0;
             };
@@ -451,15 +452,22 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
 
                     group.total_size += part.size;
                     group.total_rows += part.rows;
+                    group.distinct_windows.insert(window_id);
                     group.parts.push_back(part);
                 }
             }
 
+            constexpr size_t min_daily_windows_per_monthly_batch = 5;
             for (auto & [_, group] : groups)
             {
                 if (group.parts.empty())
                     continue;
                 if (constraint.max_size_bytes && group.total_size > constraint.max_size_bytes)
+                    continue;
+                if (!only_tier_rollup
+                    && group.src_tier == 1
+                    && group.distinct_windows.size() < min_daily_windows_per_monthly_batch
+                    && !policy->isParentMonthClosed(group.parent_window_id, current_time))
                     continue;
 
                 const auto dst_tier = static_cast<UInt8>(group.src_tier + 1);

@@ -239,15 +239,15 @@ UInt8 PartitionTierRollupPolicy::selectTierForTimestamp(Int64 bucket_seconds, In
     const UInt8 month = utc_lut.toMonth(clamped);
     const UInt8 day = utc_lut.toDayOfMonth(clamped);
 
-    const UInt16 next_year = (month == 12) ? static_cast<UInt16>(year + 1) : year;
-    const UInt8 next_month = (month == 12) ? 1 : static_cast<UInt8>(month + 1);
-    const Int64 month_end = static_cast<Int64>(utc_lut.makeDate(next_year, next_month, 1));
-    if (now_seconds >= month_end && static_cast<UInt64>(now_seconds - month_end) >= tiers[1].max_age_seconds)
-        return 2;
-
     const Int64 day_end = static_cast<Int64>(utc_lut.makeDate(year, month, day)) + 86400;
-    if (now_seconds >= day_end && static_cast<UInt64>(now_seconds - day_end) >= tiers[0].max_age_seconds)
-        return 1;
+    if (now_seconds >= day_end)
+    {
+        const UInt64 age = static_cast<UInt64>(now_seconds - day_end);
+        if (age >= tiers[1].max_age_seconds)
+            return 2;
+        if (age >= tiers[0].max_age_seconds)
+            return 1;
+    }
 
     return 0;
 }
@@ -258,25 +258,26 @@ bool PartitionTierRollupPolicy::isChildWindowExpired(UInt8 tier, UInt64 window_i
         return false;
 
     const auto & utc_lut = DateLUT::instance("UTC");
-    const UInt64 parent_id = getParentWindowId(window_id);
+    const UInt64 day_id = (tier == 0) ? getParentWindowId(window_id) : window_id;
 
-    if (tier == 0)
-    {
-        const UInt64 year = parent_id / 10000;
-        const UInt64 month = (parent_id / 100) % 100;
-        const UInt64 day = parent_id % 100;
-        if (year < 1970 || year > 2106 || month < 1 || month > 12 || day < 1 || day > 31)
-            return false;
+    const UInt64 year = day_id / 10000;
+    const UInt64 month = (day_id / 100) % 100;
+    const UInt64 day = day_id % 100;
+    if (year < 1970 || year > 2106 || month < 1 || month > 12 || day < 1 || day > 31)
+        return false;
 
-        const Int64 day_end = static_cast<Int64>(utc_lut.makeDate(static_cast<UInt16>(year), static_cast<UInt8>(month), static_cast<UInt8>(day))) + 86400;
-        return now_seconds >= day_end && static_cast<UInt64>(now_seconds - day_end) >= tiers[0].max_age_seconds;
-    }
+    const Int64 day_end = static_cast<Int64>(utc_lut.makeDate(static_cast<UInt16>(year), static_cast<UInt8>(month), static_cast<UInt8>(day))) + 86400;
+    return now_seconds >= day_end && static_cast<UInt64>(now_seconds - day_end) >= tiers[tier].max_age_seconds;
+}
 
-    const UInt64 year = parent_id / 100;
-    const UInt64 month = parent_id % 100;
+bool PartitionTierRollupPolicy::isParentMonthClosed(UInt64 parent_month_id, Int64 now_seconds) const
+{
+    const UInt64 year = parent_month_id / 100;
+    const UInt64 month = parent_month_id % 100;
     if (year < 1970 || year > 2106 || month < 1 || month > 12)
         return false;
 
+    const auto & utc_lut = DateLUT::instance("UTC");
     const UInt16 next_year = (month == 12) ? static_cast<UInt16>(year + 1) : static_cast<UInt16>(year);
     const UInt8 next_month = (month == 12) ? 1 : static_cast<UInt8>(month + 1);
     const Int64 month_end = static_cast<Int64>(utc_lut.makeDate(next_year, next_month, 1));

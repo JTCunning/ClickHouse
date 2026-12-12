@@ -567,8 +567,8 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          {
              static const DB::Strings choices = {
                  "''",
-                 "'24h:1h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'",
-                 "'24h:3h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'"};
+                 "'6h:3h:64:65536,4d:1d:64:65536,inf:1mo:256:262144'",
+                 "'24h:1h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'"};
              return rg.pickRandomly(choices);
          },
          {},
@@ -1265,8 +1265,8 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
          [](RandomGenerator & rg, FuzzConfig &)
          {
              static const DB::Strings choices = {
+                 "'6h:3h:64:65536,4d:1d:64:65536,inf:1mo:256:262144'",
                  "'24h:1h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'",
-                 "'24h:3h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'",
                  "'12h:6h,14d:1d,inf:1mo'"};
              return rg.pickRandomly(choices);
          },
