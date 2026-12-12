@@ -10,6 +10,7 @@
 #include <Storages/MergeTree/ColumnsCache.h>
 #include <Storages/MergeTree/Compaction/MergeSelectors/ManualMergeSelector.h>
 #include <Storages/MergeTree/ConditionTemplate.h>
+#include <Storages/MergeTree/PartitionTierRollup.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/MergeTree/MergeTreeData.h>
@@ -366,6 +367,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsUInt64 dead_blobs_to_delay_insert;
     extern const MergeTreeSettingsUInt64 index_granularity;
     extern const MergeTreeSettingsUInt64 index_granularity_bytes;
+    extern const MergeTreeSettingsString partition_tier_rollup_policy;
     extern const MergeTreeSettingsSeconds lock_acquire_timeout_for_background_operations;
     extern const MergeTreeSettingsUInt64 max_avg_part_size_for_too_many_parts;
     extern const MergeTreeSettingsUInt64 max_bytes_to_buffer_for_packed_part;
@@ -16770,6 +16772,60 @@ MergeTreeSettingsPtr MergeTreeData::getSettings(const SettingsChanges * settings
     }
 
     return data_settings;
+}
+
+MergeTreeSettingsPtr MergeTreeData::getSettingsForPartition(const MergeTreePartition & partition) const
+{
+    auto data_settings = storage_settings.get();
+    const String & spec = (*data_settings)[MergeTreeSetting::partition_tier_rollup_policy].value;
+    if (spec.empty() || partition.value.empty())
+        return data_settings;
+
+    UInt64 tier_val = 0;
+    if (!partition.value[0].tryGet(tier_val) || tier_val >= PartitionTierRollupPolicy::NUM_TIERS)
+        return data_settings;
+
+    String parse_error;
+    const auto policy = PartitionTierRollupPolicy::tryParse(spec, parse_error);
+    if (!policy)
+        return data_settings;
+
+    const auto & tier_spec = policy->tiers[tier_val];
+    if (!tier_spec.index_granularity && !tier_spec.index_granularity_bytes)
+        return data_settings;
+
+    SettingsChanges overrides;
+    if (tier_spec.index_granularity)
+        overrides.emplace_back("index_granularity", Field{*tier_spec.index_granularity});
+    if (tier_spec.index_granularity_bytes)
+        overrides.emplace_back("index_granularity_bytes", Field{*tier_spec.index_granularity_bytes});
+    return getSettings(&overrides);
+}
+
+void MergeTreeData::applyTierGranularityToPart(const MergeTreePartition & partition, MergeTreeIndexGranularityInfo & granularity_info) const
+{
+    if (!granularity_info.mark_type.adaptive)
+        return;
+
+    auto data_settings = storage_settings.get();
+    const String & spec = (*data_settings)[MergeTreeSetting::partition_tier_rollup_policy].value;
+    if (spec.empty() || partition.value.empty())
+        return;
+
+    UInt64 tier_val = 0;
+    if (!partition.value[0].tryGet(tier_val) || tier_val >= PartitionTierRollupPolicy::NUM_TIERS)
+        return;
+
+    String parse_error;
+    const auto policy = PartitionTierRollupPolicy::tryParse(spec, parse_error);
+    if (!policy)
+        return;
+
+    const auto & tier_spec = policy->tiers[tier_val];
+    if (tier_spec.index_granularity)
+        granularity_info.fixed_index_granularity = *tier_spec.index_granularity;
+    if (tier_spec.index_granularity_bytes)
+        granularity_info.index_granularity_bytes = *tier_spec.index_granularity_bytes;
 }
 
 StorageMetadataHandle MergeTreeData::getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const

@@ -1,5 +1,6 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeSettingsDisks.h>
+#include <Storages/MergeTree/PartitionTierRollup.h>
 
 #include <Columns/IColumn.h>
 #include <Compression/CompressionFactory.h>
@@ -2808,6 +2809,9 @@ The check applies only to tables that actually aggregate (those with at least on
 column) and is skipped when `allow_tuple_element_aggregation` is enabled.
 )", 0, \
         {"26.7", true, false, "AggregatingMergeTree now rejects, at table creation, schemas where a column is neither part of the sorting key nor an aggregate-state measure; previously such schemas were accepted (the old behavior corresponds to the value 'true')."}) \
+    DECLARE(String, partition_tier_rollup_policy, "", R"(
+Progressive calendar partition compaction policy (`<age0>:<nh>[:<gran>:<bytes>],<age1>:1d[:<gran>:<bytes>],inf:1mo[:<gran>:<bytes>]`) over `(_tier, window_id)` partitions.
+)", 0) \
     DECLARE(Bool, shared_merge_tree_enable_keeper_parts_extra_data, true, R"(
 Enables writing attributes into virtual parts and committing blocks in keeper
 )", 0, \
@@ -3974,6 +3978,12 @@ bool MergeTreeSettings::isSMTReadonlySetting(const String & name)
 void MergeTreeSettings::checkCanSet(std::string_view name, const Field & value)
 {
     MergeTreeSettingsImpl::checkCanSet(name, value);
+    if (name == "partition_tier_rollup_policy")
+    {
+        String str_val;
+        if (value.tryGet(str_val) && !str_val.empty())
+            (void)PartitionTierRollupPolicy::parse(str_val);
+    }
 }
 
 bool MergeTreeSettings::isPartFormatSetting(const String & name)

@@ -43,11 +43,12 @@ MergeListElement::MergeListElement(
 
     /// FIXME why do we need a merge list element for projection parts at all?
     bool is_fake_projection_part = future_part->part_info == FAKE_RESULT_PART_FOR_PROJECTION;
+    bool is_cross_partition_coalesce = future_part->target_partition.has_value();
 
     size_t normal_parts_count = 0;
     for (const auto & source_part : future_part->parts)
     {
-        if (!is_fake_projection_part && !source_part->getParentPart())
+        if (!is_fake_projection_part && !is_cross_partition_coalesce && !source_part->getParentPart())
         {
             ++normal_parts_count;
             if (!result_part_info.contains(MergeTreePartInfo::fromPartName(source_part->name, format_version)))
@@ -66,7 +67,9 @@ MergeListElement::MergeListElement(
     if (!future_part->parts.empty())
     {
         source_data_version = future_part->parts[0]->info.getDataVersion();
-        is_mutation = (result_part_info.level == future_part->parts[0]->info.level) && !is_fake_projection_part;
+        is_mutation = (result_part_info.level == future_part->parts[0]->info.level)
+            && !is_fake_projection_part
+            && !is_cross_partition_coalesce;
 
         const auto & part = future_part->parts[0];
         partition = part->partition.serializeToString(*part);

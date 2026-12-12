@@ -867,7 +867,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     Block & block = *block_with_partition.block;
     MergeTreePartition & partition = block_with_partition.partition;
 
-    const auto & data_settings = data.getSettings();
+    const auto data_settings = data.getSettingsForPartition(partition);
     const auto & global_settings = context->getSettingsRef();
 
     auto columns = metadata_snapshot->getColumns().getAllPhysical().filter(block.getNames());
@@ -1106,6 +1106,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         .withPartFormat(part_format)
         .withPartInfo(new_part_info)
         .build();
+    data.applyTierGranularityToPart(partition, new_data_part->index_granularity_info);
     new_data_part->object_shared_data_serialization_version
         = data.chooseObjectSharedDataSerializationVersion(expected_size, /*is_insert =*/true, /*projection =*/nullptr);
 

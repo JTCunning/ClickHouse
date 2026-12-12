@@ -73,7 +73,8 @@ public:
         const PartsCollectorPtr & parts_collector,
         const MergePredicatePtr & merge_predicate,
         const MergeSelectorApplier & selector,
-        const std::optional<PartitionIdsHint> & partitions_hint);
+        const std::optional<PartitionIdsHint> & partitions_hint,
+        bool only_tier_rollup = false);
 
     /** Select all the parts in the specified partition for merge, if possible.
       * force_full_partition_merge - choose to merge even a single part - that is, allow to merge one part "with itself",

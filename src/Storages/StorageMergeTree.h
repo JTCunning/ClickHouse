@@ -249,7 +249,8 @@ private:
             const MergeTreeTransactionPtr & txn,
             const ThreadGroupPtr & query_thread_group,
             PreformattedMessage & out_disable_reason,
-            bool optimize_skip_merged_partitions = false);
+            bool optimize_skip_merged_partitions = false,
+            bool only_tier_rollup = false);
 
     /// Returns the parts that the new empty parts covered, i.e. the parts this call removed.
     DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately);
@@ -314,7 +315,8 @@ private:
         std::unique_lock<std::mutex> & lock,
         const MergeTreeTransactionPtr & txn,
         bool optimize_skip_merged_partitions = false,
-        const std::function<void()> & on_wait_for_running_merges = {});
+        const std::function<void()> & on_wait_for_running_merges = {},
+        bool only_tier_rollup = false);
 
     MergeMutateSelectedEntryPtr selectPartsToMutate(
         const StorageMetadataPtr & metadata_snapshot, PreformattedMessage & disable_reason,
@@ -397,6 +399,11 @@ private:
 
     std::unique_ptr<PlainCommittingBlockHolder> fillNewPartName(MutableDataPartPtr & part, DataPartsLock & lock);
     std::unique_ptr<PlainCommittingBlockHolder> fillNewPartNameAndResetLevel(MutableDataPartPtr & part, DataPartsLock & lock);
+    void commitCrossPartitionMergedPart(
+        MutableDataPartPtr & new_part,
+        const DataPartsVector & src_parts,
+        const MergeTreeTransactionPtr & txn,
+        Transaction & out_transaction);
 
     void startBackgroundMovesIfNeeded() override;
     bool areBackgroundWorkersEnabled() const override { return background_workers_enabled; }

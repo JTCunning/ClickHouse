@@ -80,6 +80,58 @@ void FutureMergedMutatedPart::assign(MergeTreeData::DataPartsVector parts_, Merg
     updateName();
 }
 
+void FutureMergedMutatedPart::assignCrossPartition(
+    MergeTreeData::DataPartsVector parts_,
+    MergeTreePartition target_partition_,
+    const String & target_partition_id,
+    Int64 block_number,
+    UInt8 target_tier_,
+    String target_tier_column_name_,
+    std::optional<MergeTreeDataPartFormat> explicit_part_format)
+{
+    if (parts_.empty())
+        return;
+
+    size_t sum_rows = 0;
+    size_t sum_bytes_uncompressed = 0;
+    UInt32 max_level = 0;
+    Int64 max_mutation = 0;
+
+    for (const auto & part : parts_)
+    {
+        sum_rows += part->rows_count;
+        sum_bytes_uncompressed += part->getTotalColumnsSize().data_uncompressed;
+        max_level = std::max(max_level, part->info.level);
+        max_mutation = std::max(max_mutation, part->info.mutation);
+    }
+
+    parts = std::move(parts_);
+    patch_parts.clear();
+    target_partition = std::move(target_partition_);
+    target_tier = target_tier_;
+    target_tier_column_name = std::move(target_tier_column_name_);
+
+    if (explicit_part_format)
+        part_format = *explicit_part_format;
+    else
+        part_format = parts.front()->storage.choosePartFormat(sum_bytes_uncompressed, sum_rows, 1, /*projection=*/nullptr);
+
+    part_info.setPartitionId(target_partition_id);
+    part_info.min_block = block_number;
+    part_info.max_block = block_number;
+    part_info.level = 1;
+    part_info.mutation = max_mutation;
+
+    updateName();
+}
+
+void FutureMergedMutatedPart::setResultBlockNumber(Int64 block_number)
+{
+    part_info.min_block = block_number;
+    part_info.max_block = block_number;
+    updateName();
+}
+
 void FutureMergedMutatedPart::raiseMutationVersion(Int64 mutation_version)
 {
     if (mutation_version < part_info.mutation)

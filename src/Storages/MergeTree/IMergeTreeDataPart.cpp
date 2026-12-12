@@ -2729,6 +2729,7 @@ void IMergeTreeDataPart::loadPartitionAndMinMaxIndex()
         }
 
         partition.load(*this);
+        storage.applyTierGranularityToPart(partition, index_granularity_info);
 
         auto idx = std::make_shared<MinMaxIndex>();
         if (!isEmpty())

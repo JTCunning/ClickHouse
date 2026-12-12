@@ -40,6 +40,7 @@ struct ReplicatedMergeTreeLogEntryData
         SYNC_PINNED_PART_UUIDS, /// Synchronization point for ensuring that all replicas have up to date in-memory state.
         CLONE_PART_FROM_SHARD,  /// Clone part from another shard.
         DROP_PART,      /// NOTE: Virtual (has the same (de)serialization format as DROP_RANGE). Deletes the specified part.
+        COALESCE_PARTITIONS, /// Merge parts across expired finer-tier partitions into one coarser-tier partition.
     };
 
     static String typeToString(Type type);
@@ -81,6 +82,8 @@ struct ReplicatedMergeTreeLogEntryData
     /// the headroom too, or such an entry is postponed forever (see #80006).
     bool bypass_min_unreserved_space = false;
     MergeType merge_type = MergeType::Regular;
+    UInt8 target_tier = 0;
+    String target_tier_column_name;
     String column_name;
     String index_name;
 

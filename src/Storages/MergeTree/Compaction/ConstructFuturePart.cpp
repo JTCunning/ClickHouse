@@ -34,7 +34,20 @@ std::expected<FutureMergedMutatedPartPtr, PreformattedMessage> constructFuturePa
 
     auto future_part = std::make_shared<FutureMergedMutatedPart>();
     future_part->merge_type = choice.merge_type;
-    future_part->assign(std::move(*parts), std::move(*patch_parts), /*projection =*/nullptr);
+    if (choice.target_partition.has_value())
+    {
+        future_part->assignCrossPartition(
+            std::move(*parts),
+            *choice.target_partition,
+            choice.target_partition_id,
+            /*block_number=*/0,
+            *choice.target_tier,
+            choice.target_tier_column_name);
+    }
+    else
+    {
+        future_part->assign(std::move(*parts), std::move(*patch_parts), /*projection =*/nullptr);
+    }
     future_part->final = choice.merge_coverage == MergeCoverage::FullPartition;
 
     return future_part;

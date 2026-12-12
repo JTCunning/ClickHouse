@@ -38,6 +38,7 @@
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
+#include <Storages/MergeTree/PartitionTierRollup.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
 #include <base/EnumReflection.h>
@@ -66,6 +67,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsUInt64 samples_index_granularity;
     extern const TimeSeriesSettingsUInt64 samples_index_granularity_bytes;
     extern const TimeSeriesSettingsASTFunction samples_partition_by;
+    extern const TimeSeriesSettingsString samples_partition_tiers;
     extern const TimeSeriesSettingsBool store_min_time_and_max_time;
     extern const TimeSeriesSettingsBool store_time_ranges;
     extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
@@ -700,6 +702,57 @@ namespace
             makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})));
     }
 
+    ASTPtr getDefaultTierCodec()
+    {
+        return parseCodec("CODEC(ZSTD(1))");
+    }
+
+    ASTPtr getProgressiveSamplesPartitionKey(UInt32 tier0_hours)
+    {
+        auto bucket_utc = makeASTFunction(
+            "toDateTime",
+            make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket),
+            make_intrusive<ASTLiteral>(String{"UTC"}));
+
+        ASTPtr tier0_window;
+        if (tier0_hours == 1)
+        {
+            tier0_window = makeASTFunction(
+                "intDiv",
+                makeASTFunction("toYYYYMMDDhhmmss", bucket_utc->clone()),
+                make_intrusive<ASTLiteral>(UInt64{10000}));
+        }
+        else
+        {
+            tier0_window = makeASTOperator(
+                "plus",
+                makeASTOperator(
+                    "multiply",
+                    makeASTFunction("toUInt64", makeASTFunction("toYYYYMMDD", bucket_utc->clone())),
+                    make_intrusive<ASTLiteral>(UInt64{100})),
+                makeASTOperator(
+                    "multiply",
+                    makeASTFunction("intDiv", makeASTFunction("toHour", bucket_utc->clone()), make_intrusive<ASTLiteral>(UInt64{tier0_hours})),
+                    make_intrusive<ASTLiteral>(UInt64{tier0_hours})));
+        }
+
+        auto tier_id = make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Tier);
+        auto tier1_day = makeASTFunction("toUInt64", makeASTFunction("toYYYYMMDD", bucket_utc->clone()));
+        auto tier2_month = makeASTFunction("toUInt64", makeASTFunction("toYYYYMM", std::move(bucket_utc)));
+        auto multi_if = makeASTFunction(
+            "multiIf",
+            makeASTOperator("equals", tier_id->clone(), make_intrusive<ASTLiteral>(UInt64{0})),
+            std::move(tier0_window),
+            makeASTOperator("equals", tier_id->clone(), make_intrusive<ASTLiteral>(UInt64{1})),
+            std::move(tier1_day),
+            std::move(tier2_month));
+
+        auto key = makeASTOperator("tuple");
+        key->arguments->children.push_back(std::move(tier_id));
+        key->arguments->children.push_back(std::move(multi_if));
+        return key;
+    }
+
     /// The generated partition key of a tags table with a row per time bucket: one partition per month, as for the samples table.
     ASTPtr getDefaultTagsPartitionKey()
     {
@@ -852,9 +905,22 @@ namespace
             old_settings.removeSetting("native_histogram_bucket_limit");
 
         /// The default value of `recent_samples_ttl_seconds` is 345600 (4 days), so an absent setting doesn't disable the recent samples table.
-        if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
-            old_settings.removeSettings({"recent_samples_bucket_step_seconds", "recent_samples_partition_by",
+        if (new_version >= TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS)
+        {
+            old_settings.removeSettings({"recent_samples_ttl_seconds", "recent_samples_bucket_step_seconds", "recent_samples_partition_by",
                                          "recent_samples_index_granularity", "recent_samples_index_granularity_bytes"});
+            if (get_new_value("samples_partition_by"))
+                old_settings.removeSetting("samples_partition_tiers");
+            else if (const auto * value = get_new_value("samples_partition_tiers"); value && !SettingFieldString{*value}.value.empty())
+                old_settings.removeSetting("samples_partition_by");
+        }
+        else
+        {
+            old_settings.removeSetting("samples_partition_tiers");
+            if (const auto * value = get_new_value("recent_samples_ttl_seconds"); value && (SettingFieldUInt64{*value}.value == 0))
+                old_settings.removeSettings({"recent_samples_bucket_step_seconds", "recent_samples_partition_by",
+                                             "recent_samples_index_granularity", "recent_samples_index_granularity_bytes"});
+        }
 
         /// The columns `min_time` and `max_time` of the tags table exist in tables of earlier versions only, and the default
         /// value of `store_min_time_and_max_time` is true, so an absent setting doesn't disable them.
@@ -1094,6 +1160,13 @@ namespace
                     }
 
                     /// The generated `bucket`, `min_time` and `max_time` columns have the codec of the timestamps (see `normalizeInnerColumns`).
+                    if ((inner_table_kind == ViewTarget::Samples) && (name == TimeSeriesColumnNames::Tier))
+                    {
+                        if (!settings.hasProgressiveSamplesPartitions() || (type_name != "UInt8"))
+                            return false;
+                        return !codec || same_ast(*codec, *getDefaultTierCodec());
+                    }
+
                     if (codec && !same_ast(*codec, *getDefaultTimestampCodec()))
                         return false;
 
@@ -1269,7 +1342,7 @@ namespace
         if (getDefaultInnerEngineKind(old_settings, inner_table_kind) != getDefaultInnerEngineKind(new_settings, inner_table_kind))
             inner_engine.reset(inner_engine.engine);
 
-        if (((inner_table_kind == ViewTarget::Samples) && new_settings[TimeSeriesSetting::samples_partition_by].value)
+        if (((inner_table_kind == ViewTarget::Samples) && (new_settings[TimeSeriesSetting::samples_partition_by].value || new_settings.hasProgressiveSamplesPartitions() != old_settings.hasProgressiveSamplesPartitions()))
             || ((inner_table_kind == ViewTarget::RecentSamples) && new_settings[TimeSeriesSetting::recent_samples_partition_by].value))
             inner_engine.reset(inner_engine.partition_by);
 
@@ -1290,7 +1363,9 @@ namespace
             if (new_settings.hasBucketedSamples() && !old_settings.hasBucketedSamples())
                 missing_columns = {TimeSeriesColumnNames::Timestamp, TimeSeriesColumnNames::Value};
             else if (!new_settings.hasBucketedSamples() && old_settings.hasBucketedSamples())
-                missing_columns = {TimeSeriesColumnNames::Samples, TimeSeriesColumnNames::Bucket, TimeSeriesColumnNames::MinTime, TimeSeriesColumnNames::MaxTime};
+                missing_columns = {TimeSeriesColumnNames::Samples, TimeSeriesColumnNames::Bucket, TimeSeriesColumnNames::MinTime, TimeSeriesColumnNames::MaxTime, TimeSeriesColumnNames::Tier};
+            else if ((inner_table_kind == ViewTarget::Samples) && old_settings.hasProgressiveSamplesPartitions() && !new_settings.hasProgressiveSamplesPartitions())
+                missing_columns = {TimeSeriesColumnNames::Tier};
         }
         else if (inner_table_kind == ViewTarget::Tags)
         {
@@ -1415,7 +1490,15 @@ namespace
                 {
                     /// The partition key of a table with buckets of samples is the `samples_partition_by` setting if set, otherwise the default one.
                     /// The tables of earlier versions were generated without a partition key.
-                    if (bucketed)
+                    if (settings.hasProgressiveSamplesPartitions())
+                    {
+                        const auto policy = PartitionTierRollupPolicy::parse(settings[TimeSeriesSetting::samples_partition_tiers].value);
+                        if (partitioning_equals(getProgressiveSamplesPartitionKey(policy.tiers[0].tier0_hours)->formatWithSecretsOneLine()))
+                            inner_engine.reset(inner_engine.partition_by);
+                        expected_inner_settings.emplace("allow_dimensions_outside_sorting_key", static_cast<UInt64>(1));
+                        expected_inner_settings.emplace("partition_tier_rollup_policy", settings[TimeSeriesSetting::samples_partition_tiers].value);
+                    }
+                    else if (bucketed)
                     {
                         const auto & partition_by = settings[TimeSeriesSetting::samples_partition_by].value;
                         String expected_partition_by = partition_by
@@ -1619,6 +1702,11 @@ namespace
                         min_time_decl->setCodec(getDefaultTimestampCodec());
                     if (auto * max_time_decl = add_column_if_missing(TimeSeriesColumnNames::MaxTime, makeSimpleAggregate("max", resolved_types.timestamp_type)))
                         max_time_decl->setCodec(getDefaultTimestampCodec());
+                    if ((inner_table_kind == ViewTarget::Samples) && time_series_settings.hasProgressiveSamplesPartitions())
+                    {
+                        if (auto * tier_decl = add_column_if_missing(TimeSeriesColumnNames::Tier, makeASTDataType("UInt8")))
+                            tier_decl->setCodec(getDefaultTierCodec());
+                    }
                     break;
                 }
 
@@ -2192,8 +2280,23 @@ namespace
 
                 if (is_samples)
                 {
-                    /// The engine is a MergeTree one here: the setting requires a version with buckets of samples (see `checkTimeSeriesSettings`).
-                    if (const auto & partition_by = settings[TimeSeriesSetting::samples_partition_by].value)
+                    if (settings.hasProgressiveSamplesPartitions())
+                    {
+                        require_merge_tree("The progressive partition tiers defined by the `samples_partition_tiers` setting");
+                        const auto policy = PartitionTierRollupPolicy::parse(settings[TimeSeriesSetting::samples_partition_tiers].value);
+                        set_partition_by(getProgressiveSamplesPartitionKey(policy.tiers[0].tier0_hours));
+                        if (inner_engine.engine->name.contains("Aggregating")
+                            && !has_engine_setting("allow_dimensions_outside_sorting_key"))
+                        {
+                            set_engine_setting("allow_dimensions_outside_sorting_key", 1);
+                        }
+                        if (!has_engine_setting("partition_tier_rollup_policy"))
+                        {
+                            setEngineSettings(inner_engine, "partition_tier_rollup_policy", Field{settings[TimeSeriesSetting::samples_partition_tiers].value});
+                            changed = true;
+                        }
+                    }
+                    else if (const auto & partition_by = settings[TimeSeriesSetting::samples_partition_by].value)
                     {
                         /// An explicitly set `samples_partition_by` overrides the partition key from the engine declaration.
                         set_partition_by(partition_by->clone());
@@ -2571,6 +2674,8 @@ namespace
                 check_column_type(TimeSeriesColumnNames::Bucket, resolved_types.timestamp_type);
                 check_column_bucket_bound(TimeSeriesColumnNames::MinTime, "min");
                 check_column_bucket_bound(TimeSeriesColumnNames::MaxTime, "max");
+                if (!is_external && (target_kind == ViewTarget::Samples) && time_series_settings.hasProgressiveSamplesPartitions())
+                    check_column_type(TimeSeriesColumnNames::Tier, make_intrusive<DataTypeUInt8>());
                 break;
             }
 
@@ -2967,10 +3072,27 @@ void normalizeTimeSeriesDefinitionImpl(ASTCreateQuery & create_query, const Norm
         }
 
         /// Pin `recent_samples_ttl_seconds`, so that the table keeps its TTL if a future version changes the default.
-        if (!settings[TimeSeriesSetting::recent_samples_ttl_seconds].isChanged() && create_query.storage)
+        if ((settings[TimeSeriesSetting::version] < TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS)
+            && !settings[TimeSeriesSetting::recent_samples_ttl_seconds].isChanged() && create_query.storage)
         {
             setEngineSettings(*create_query.storage, "recent_samples_ttl_seconds",
                 Field(settings[TimeSeriesSetting::recent_samples_ttl_seconds].value));
+        }
+
+        if ((settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS)
+            && !settings[TimeSeriesSetting::samples_partition_tiers].isChanged() && create_query.storage)
+        {
+            const auto * samples_inner_engine = create_query.getTargetInnerEngine(ViewTarget::Samples);
+            if ((samples_inner_engine && samples_inner_engine->partition_by) || settings[TimeSeriesSetting::samples_partition_by].value)
+            {
+                settings[TimeSeriesSetting::samples_partition_tiers] = String{};
+                setEngineSettings(*create_query.storage, "samples_partition_tiers", Field{String{}});
+            }
+            else
+            {
+                setEngineSettings(*create_query.storage, "samples_partition_tiers",
+                    Field{settings[TimeSeriesSetting::samples_partition_tiers].value});
+            }
         }
 
         const bool recent_samples_enabled = settings.isRecentSamplesTargetEnabled();

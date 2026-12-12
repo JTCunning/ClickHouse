@@ -4,8 +4,11 @@
 #include <Storages/MergeTree/Compaction/MergePredicates/IMergePredicate.h>
 #include <Storages/MergeTree/Compaction/PartProperties.h>
 #include <Storages/MergeTree/Compaction/PartitionStatistics.h>
+#include <Storages/MergeTree/MergeTreePartition.h>
 #include <Storages/MergeTree/MergeType.h>
 #include <Storages/StorageInMemoryMetadata.h>
+
+#include <optional>
 
 namespace DB
 {
@@ -19,6 +22,23 @@ struct MergeSelectorChoice
     PartsRange range_patches;
     MergeType merge_type{};
     MergeCoverage merge_coverage = MergeCoverage::PartitionSegment;
+    std::optional<MergeTreePartition> target_partition;
+    String target_partition_id;
+    std::optional<UInt8> target_tier;
+    String target_tier_column_name;
+
+    MergeSelectorChoice() = default;
+    MergeSelectorChoice(
+        PartsRange range_,
+        PartsRange range_patches_,
+        MergeType merge_type_,
+        MergeCoverage merge_coverage_ = MergeCoverage::PartitionSegment)
+        : range(std::move(range_))
+        , range_patches(std::move(range_patches_))
+        , merge_type(merge_type_)
+        , merge_coverage(merge_coverage_)
+    {
+    }
 };
 using MergeSelectorChoices = std::vector<MergeSelectorChoice>;
 

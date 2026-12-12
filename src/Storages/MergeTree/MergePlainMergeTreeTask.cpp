@@ -148,8 +148,16 @@ void MergePlainMergeTreeTask::finish()
     new_part->getDataPartStorage().commitTransaction();
 
     MergeTreeData::Transaction transaction(storage, txn.get());
-    storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
-    transaction.commit();
+    if (future_part->target_partition.has_value())
+    {
+        storage.commitCrossPartitionMergedPart(new_part, future_part->parts, txn, transaction);
+        merge_mutate_entry->committing_block_holder.reset();
+    }
+    else
+    {
+        storage.merger_mutator.renameMergedTemporaryPart(new_part, future_part->parts, txn, transaction);
+        transaction.commit();
+    }
 
     ThreadFuzzer::maybeInjectSleep();
     ThreadFuzzer::maybeInjectMemoryLimitException();

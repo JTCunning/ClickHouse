@@ -561,6 +561,18 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"part_moves_between_shards_delay_seconds", highRangeSetting},
     {"part_moves_between_shards_enable", highRangeSetting},
+    {"partition_tier_rollup_policy",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {
+                 "''",
+                 "'24h:1h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'",
+                 "'24h:3h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
     {"parts_to_delay_insert", highRangeSetting},
     {"parts_to_throw_insert", highRangeSetting},
     {"patch_parts_version",
@@ -1248,6 +1260,18 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
     {"samples_index_granularity", highRangeNonZeroSetting},
     {"samples_index_granularity_bytes", indexGranularityBytesSetting},
     {"samples_partition_by", timeSeriesPartitionBySetting},
+    {"samples_partition_tiers",
+     CHSetting(
+         [](RandomGenerator & rg, FuzzConfig &)
+         {
+             static const DB::Strings choices = {
+                 "'24h:1h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'",
+                 "'24h:3h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'",
+                 "'12h:6h,14d:1d,inf:1mo'"};
+             return rg.pickRandomly(choices);
+         },
+         {},
+         false)},
     {"store_min_time_and_max_time", trueOrFalseSetting},
     {"store_time_ranges", trueOrFalseSetting},
     {"tags_bucket_step_seconds", timeSeriesSecondsSetting},

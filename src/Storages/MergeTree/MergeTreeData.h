@@ -1523,6 +1523,8 @@ public:
     /// Copy this pointer into your scope and you will get consistent settings.
     /// When `settings_changes` is provided, apply the overrides on top of the table settings.
     MergeTreeSettingsPtr getSettings(const SettingsChanges * settings_changes = nullptr) const;
+    MergeTreeSettingsPtr getSettingsForPartition(const MergeTreePartition & partition) const;
+    void applyTierGranularityToPart(const MergeTreePartition & partition, MergeTreeIndexGranularityInfo & granularity_info) const;
 
     StorageMetadataHandle getInMemoryMetadataPtr(ContextPtr query_context, bool bypass_metadata_cache) const override;
 

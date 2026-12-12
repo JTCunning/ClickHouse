@@ -644,6 +644,10 @@ private:
 
     /// Accepts a PreActive part, atomically checks its checksums with ones on other replicas and commit the part
     DataPartsVector checkPartChecksumsAndCommit(Transaction & transaction, const MutableDataPartPtr & part, std::optional<HardlinkedFiles> hardlinked_files = {}, bool replace_zero_copy_lock=false);
+    void prepareCrossPartitionMergedPart(Transaction & transaction, MutableDataPartPtr & part);
+    void commitCrossPartitionMergedPartToZooKeeper(Transaction & transaction, const MutableDataPartPtr & part, const DataPartsVector & src_parts);
+    void pruneCoalescedChildBlockNumbers(const std::unordered_set<String> & candidate_partitions);
+    size_t pruneExpiredTierBlockNumbers();
 
     bool partIsAssignedToBackgroundOperation(const DataPartPtr & part) const override;
 
@@ -757,7 +761,10 @@ private:
         bool bypass_min_unreserved_space,
         ReplicatedMergeTreeLogEntryData * out_log_entry,
         int32_t log_version,
-        MergeType merge_type);
+        MergeType merge_type,
+        std::optional<UInt8> coalesce_target_tier = std::nullopt,
+        const String & coalesce_tier_column_name = {},
+        EphemeralLockInZooKeeper * coalesce_block_lock = nullptr);
 
     CreateMergeEntryResult createLogEntryToMutatePart(
         const IMergeTreeDataPart & part,

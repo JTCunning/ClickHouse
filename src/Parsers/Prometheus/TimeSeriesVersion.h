@@ -60,6 +60,8 @@ namespace DB
 ///       `bucket`, the setting `tags_bucket_step_seconds`). An inner "tags" table is partitioned by the month of `bucket`
 ///       (the setting `tags_partition_by`) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time
 ///       with the `bucket` column, so there is no "time ranges" target table and no `store_time_ranges` setting.
+///  15 - The "samples" target table replaces the separate "recent samples" target table with progressive calendar partition
+///       tiers (hourly, daily, monthly) controlled by `samples_partition_tiers` and the `_tier` column.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -128,11 +130,14 @@ namespace TimeSeriesVersion
     /// The earlier versions store one row per time series, and versions 8 to 12 can have the "time ranges" target table.
     constexpr UInt64 MIN_WITH_BUCKETED_TAGS = 13;
 
+    /// The first version using progressive partition tiers on the "samples" target table instead of a separate "recent samples" table.
+    constexpr UInt64 MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS = 15;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 13;
+    constexpr UInt64 LATEST = 15;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);
@@ -146,6 +151,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITHOUT_EXTERNAL_TARGETS <= LATEST);
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
     static_assert((MIN_WITH_TIME_RANGES_TARGET <= MIN_WITH_BUCKETED_TAGS) && (MIN_WITH_BUCKETED_TAGS <= LATEST));
+    static_assert(MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS <= LATEST);
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
 
     static_assert(MIN_SUPPORTED <= LATEST);

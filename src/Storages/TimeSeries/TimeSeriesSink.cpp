@@ -18,6 +18,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesDecimal.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -27,6 +28,9 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Storages/ColumnsDescription.h>
+#include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/PartitionTierRollup.h>
 #include <Storages/StorageTimeSeries.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
@@ -61,8 +65,14 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsASTFunction id_generator;
     extern const TimeSeriesSettingsUInt64 recent_samples_bucket_step_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
+    extern const TimeSeriesSettingsString samples_partition_tiers;
     extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
     extern const TimeSeriesSettingsMap tags_to_columns;
+}
+
+namespace MergeTreeSetting
+{
+    extern const MergeTreeSettingsString partition_tier_rollup_policy;
 }
 
 namespace ErrorCodes
@@ -896,6 +906,37 @@ namespace
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column {} of timestamps in the column with samples", ts_timestamps.getName());
     }
 
+    void appendTierColumnToSamplesBlock(
+        Block & samples_block,
+        Int64 timestamp_scale_multiplier,
+        const std::optional<PartitionTierRollupPolicy> & policy,
+        Int64 now_seconds)
+    {
+        const size_t rows = samples_block.rows();
+        auto tier_col = ColumnUInt8::create(rows, UInt8{0});
+        if (policy && rows > 0)
+        {
+            auto & tier_data = tier_col->getData();
+            const IColumn & bucket_col = *samples_block.getByName(TimeSeriesColumnNames::Bucket).column;
+            if (const auto * dec_col = typeid_cast<const ColumnDecimal<DateTime64> *>(&bucket_col))
+            {
+                const auto & data = dec_col->getData();
+                for (size_t i = 0; i < rows; ++i)
+                {
+                    const Int64 bucket_seconds = DateLUTImpl::roundDownToMultiple(data[i].value, timestamp_scale_multiplier) / timestamp_scale_multiplier;
+                    tier_data[i] = policy->selectTierForTimestamp(bucket_seconds, now_seconds);
+                }
+            }
+            else if (const auto * u32_col = typeid_cast<const ColumnUInt32 *>(&bucket_col))
+            {
+                const auto & data = u32_col->getData();
+                for (size_t i = 0; i < rows; ++i)
+                    tier_data[i] = policy->selectTierForTimestamp(static_cast<Int64>(data[i]), now_seconds);
+            }
+        }
+        samples_block.insert(ColumnWithTypeAndName{std::move(tier_col), make_intrusive<DataTypeUInt8>(), TimeSeriesColumnNames::Tier});
+    }
+
     /// Splits the rows of the tags block by time buckets of `tags_bucket_step` (with the scale of the timestamp type):
     /// a time series gets a row for each bucket containing samples of the series (of any kind in `timestamps_arrays`),
     /// and no rows if it has no samples. The `bucket` column with the starts of the buckets is added at the end of the block.
@@ -1368,8 +1409,15 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
         samples_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MinTime});
         samples_header.insert(ColumnWithTypeAndName{timestamp_type, TimeSeriesColumnNames::MaxTime});
 
+        auto samples_target_table = time_series_storage.getTargetTable(ViewTarget::Samples, getContext());
+        auto samples_metadata = samples_target_table->getInMemoryMetadataPtr(getContext(), false);
+        samples_has_tier_column = samples_metadata->getColumns().has(TimeSeriesColumnNames::Tier);
+        if (samples_has_tier_column)
+            samples_header.insert(ColumnWithTypeAndName{make_intrusive<DataTypeUInt8>(), TimeSeriesColumnNames::Tier});
+
         /// The steps of the buckets are converted from seconds to the scale of the timestamp type.
         Int64 timestamp_scale_multiplier = DecimalUtils::scaleMultiplier<Int64>(tryGetDecimalScale(*timestamp_type).value_or(0));
+        samples_timestamp_scale_multiplier = timestamp_scale_multiplier;
         samples_bucket_step = Decimal64(static_cast<Int64>(settings[TimeSeriesSetting::samples_bucket_step_seconds].value) * timestamp_scale_multiplier);
         if (time_series_storage.hasTarget(ViewTarget::RecentSamples))
             recent_samples_bucket_step = Decimal64(static_cast<Int64>(settings[TimeSeriesSetting::recent_samples_bucket_step_seconds].value) * timestamp_scale_multiplier);
@@ -1610,6 +1658,27 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         SamplesBlocks samples_blocks = makeSamplesBlocks(
             filter, *id_column, id_type, ts_timestamps, timestamp_type, ts_values, value_type, ts_offsets, total_samples,
             histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step);
+
+        if (samples_has_tier_column)
+        {
+            String policy_spec = (*time_series_settings)[TimeSeriesSetting::samples_partition_tiers].value;
+            if (auto samples_table = time_series_storage.tryGetTargetTable(ViewTarget::Samples, getContext()))
+            {
+                if (const auto * mt_data = dynamic_cast<const MergeTreeData *>(samples_table.get()))
+                {
+                    const String & mt_spec = (*mt_data->getSettings())[MergeTreeSetting::partition_tier_rollup_policy].value;
+                    if (!mt_spec.empty())
+                        policy_spec = mt_spec;
+                }
+            }
+            String parse_error;
+            auto policy = PartitionTierRollupPolicy::tryParse(policy_spec, parse_error);
+            appendTierColumnToSamplesBlock(
+                samples_blocks.samples_block,
+                samples_timestamp_scale_multiplier,
+                policy,
+                static_cast<Int64>(std::time(nullptr)));
+        }
 
         samples_pipeline->push(std::move(samples_blocks.samples_block));
         if (samples_blocks.recent_samples_block)

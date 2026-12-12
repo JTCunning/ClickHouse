@@ -5,6 +5,7 @@
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Interpreters/Context.h>
+#include <IO/ReadHelpers.h>
 
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -182,7 +183,7 @@ ReplicatedMergeMutateTaskBase::PrepareResult MergeFromLogEntryTask::prepare()
             constexpr auto fmt_string = "Part {} is covered by {} but should be merged into {}. This shouldn't happen often.";
             String message;
             LOG_WARNING(LogToStr(message, log), fmt_string, source_part_name, source_part_or_covering->name, entry.new_part_name);
-            if (!source_part_or_covering->info.contains(new_part_info))
+            if (entry.type != ReplicatedMergeTreeLogEntry::COALESCE_PARTITIONS && !source_part_or_covering->info.contains(new_part_info))
                 throw Exception::createDeprecated(message, ErrorCodes::LOGICAL_ERROR);
 
             return PrepareResult{
@@ -275,7 +276,28 @@ ReplicatedMergeMutateTaskBase::PrepareResult MergeFromLogEntryTask::prepare()
     table_lock_holder = storage.lockForShare(RWLockImpl::NO_QUERY, (*storage_settings_ptr)[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
 
     auto future_merged_part = std::make_shared<FutureMergedMutatedPart>();
-    future_merged_part->assign(parts, patch_parts, entry.new_part_format);
+    if (entry.type == ReplicatedMergeTreeLogEntry::COALESCE_PARTITIONS)
+    {
+        const std::string_view dst_pid = new_part_info.getPartitionId();
+        const size_t dash = dst_pid.find('-');
+        UInt64 parent_window_id = 0;
+        if (dash == std::string_view::npos || !tryParse<UInt64>(parent_window_id, dst_pid.substr(dash + 1)))
+            throw Exception(ErrorCodes::BAD_DATA_PART_NAME, "Cannot parse destination partition ID in log entry: {}", entry.new_part_name);
+
+        MergeTreePartition dst_partition(Row{Field{UInt64{entry.target_tier}}, Field{parent_window_id}});
+        future_merged_part->assignCrossPartition(
+            parts,
+            std::move(dst_partition),
+            new_part_info.getPartitionId(),
+            new_part_info.min_block,
+            entry.target_tier,
+            entry.target_tier_column_name,
+            entry.new_part_format);
+    }
+    else
+    {
+        future_merged_part->assign(parts, patch_parts, entry.new_part_format);
+    }
 
     if (future_merged_part->name != entry.new_part_name)
     {
@@ -423,8 +445,15 @@ bool MergeFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrite
     part->is_prewarmed = true;
 #endif
 
-    storage.merger_mutator.renameMergedTemporaryPart(part, parts, NO_TRANSACTION_PTR, *transaction_ptr);
-    part->getDataPartStorage().commitTransaction();
+    if (entry.type == ReplicatedMergeTreeLogEntry::COALESCE_PARTITIONS)
+    {
+        storage.prepareCrossPartitionMergedPart(*transaction_ptr, part);
+    }
+    else
+    {
+        storage.merger_mutator.renameMergedTemporaryPart(part, parts, NO_TRANSACTION_PTR, *transaction_ptr);
+        part->getDataPartStorage().commitTransaction();
+    }
     /// Why we reset task here? Because it holds shared pointer to part and tryRemovePartImmediately will
     /// not able to remove the part and will throw an exception (because someone holds the pointer).
     ///
@@ -437,7 +466,10 @@ bool MergeFromLogEntryTask::finalize(ReplicatedMergeMutateTaskBase::PartLogWrite
 
     try
     {
-        storage.checkPartChecksumsAndCommit(*transaction_ptr, part);
+        if (entry.type == ReplicatedMergeTreeLogEntry::COALESCE_PARTITIONS)
+            storage.commitCrossPartitionMergedPartToZooKeeper(*transaction_ptr, part, parts);
+        else
+            storage.checkPartChecksumsAndCommit(*transaction_ptr, part);
     }
     catch (const Exception & e)
     {

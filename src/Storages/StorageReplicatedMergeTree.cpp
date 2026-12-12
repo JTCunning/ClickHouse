@@ -1,4 +1,6 @@
 #include <Common/timespanFromSeconds.h>
+#include <IO/ReadHelpers.h>
+#include <Storages/MergeTree/PartitionTierRollup.h>
 #include <base/pathToString.h>
 #include <Core/Defines.h>
 
@@ -258,6 +260,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsNonZeroUInt64 clone_replica_zookeeper_create_get_part_batch_size;
     extern const MergeTreeSettingsMergeTreePatchPartsVersion patch_parts_version;
     extern const MergeTreeSettingsBool share_nested_offsets;
+    extern const MergeTreeSettingsString partition_tier_rollup_policy;
 }
 
 namespace FailPoints
@@ -2572,6 +2575,234 @@ MergeTreeData::DataPartsVector StorageReplicatedMergeTree::checkPartChecksumsAnd
     }
 }
 
+void StorageReplicatedMergeTree::prepareCrossPartitionMergedPart(Transaction & transaction, MutableDataPartPtr & part)
+{
+    renameTempPartAndReplace(part, transaction, /*rename_in_transaction=*/true);
+    transaction.renameParts();
+    part->getDataPartStorage().commitTransaction();
+}
+
+void StorageReplicatedMergeTree::commitCrossPartitionMergedPartToZooKeeper(
+    Transaction & transaction,
+    const MutableDataPartPtr & part,
+    const DataPartsVector & src_parts)
+{
+    auto zookeeper = std::make_shared<ZooKeeperWithFaultInjection>(getZooKeeper());
+
+    size_t retries_count = 0;
+    constexpr size_t MAX_RETRIES_ON_SHUTDOWN = 3;
+    while (true)
+    {
+        if (++retries_count > MAX_RETRIES_ON_SHUTDOWN && (shutdown_called || partial_shutdown_called))
+            throw Exception(ErrorCodes::ABORTED, "Cannot commit coalesced part because shutdown called");
+
+        Coordination::Requests ops;
+        size_t num_check_ops = 0;
+        getOpsToCheckPartChecksumsAndCommit(zookeeper, part, /*hardlinked_files=*/{}, /*replace_zero_copy_lock=*/false, ops, num_check_ops);
+
+        Coordination::Responses responses;
+        Coordination::Error e = zookeeper->tryMulti(ops, responses, /*check_session_valid=*/true);
+        if (e == Coordination::Error::ZOK)
+            break;
+
+        if (e == Coordination::Error::ZNODEEXISTS)
+        {
+            size_t failed_op_index = zkutil::getFailedOpIndex(e, responses);
+            if (failed_op_index < num_check_ops)
+                continue;
+        }
+
+        throw zkutil::KeeperMultiException(e, ops, responses);
+    }
+
+    PartsToRemoveFromZooKeeper parts_to_remove;
+    std::unordered_set<String> emptied_child_partitions;
+    {
+        auto parts_lock = lockParts();
+        DataPartsVector active_src_parts;
+        for (const auto & src_part : src_parts)
+        {
+            if (auto local_part = getPartIfExistsUnlocked(src_part->info, {MergeTreeDataPartState::Active}, parts_lock))
+            {
+                active_src_parts.push_back(local_part);
+                parts_to_remove.emplace_back(DataPartPtr{local_part}, /*was_active=*/true);
+            }
+            else if (auto outdated_part = getPartIfExistsUnlocked(src_part->info, {MergeTreeDataPartState::Outdated, MergeTreeDataPartState::Deleting}, parts_lock))
+            {
+                parts_to_remove.emplace_back(std::move(outdated_part), /*was_active=*/false);
+            }
+        }
+
+        if (!active_src_parts.empty())
+            removePartsFromWorkingSet(NO_TRANSACTION_RAW, active_src_parts, /*clear_without_timeout=*/false, parts_lock);
+
+        transaction.commit(parts_lock);
+
+        for (const auto & src_part : src_parts)
+        {
+            const String & src_pid = src_part->info.getPartitionId();
+            if (getDataPartsVectorInPartitionForInternalUsage(
+                    {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active}, src_pid, parts_lock).empty())
+            {
+                if (emptied_child_partitions.insert(src_pid).second)
+                {
+                    for (const auto & old_in_pid : getDataPartsVectorInPartitionForInternalUsage(
+                             {MergeTreeDataPartState::Outdated, MergeTreeDataPartState::Deleting}, src_pid, parts_lock))
+                    {
+                        parts_to_remove.emplace_back(DataPartPtr{old_in_pid}, /*was_active=*/false);
+                    }
+                }
+            }
+        }
+    }
+
+    if (!parts_to_remove.empty())
+        removePartsFromZooKeeperWithRetries(parts_to_remove);
+
+    pruneCoalescedChildBlockNumbers(emptied_child_partitions);
+
+    parts_to_remove.clear();
+    cleanup_thread.wakeup();
+}
+
+size_t StorageReplicatedMergeTree::pruneExpiredTierBlockNumbers()
+{
+    const String & tier_policy_spec = (*getSettings())[MergeTreeSetting::partition_tier_rollup_policy].value;
+    if (tier_policy_spec.empty())
+        return 0;
+
+    String parse_error;
+    const auto policy = PartitionTierRollupPolicy::tryParse(tier_policy_spec, parse_error);
+    if (!policy)
+        return 0;
+
+    auto raw_zk = getZooKeeper();
+    Strings block_partitions;
+    if (raw_zk->tryGetChildren(zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers"), block_partitions) != Coordination::Error::ZOK
+        || block_partitions.empty())
+        return 0;
+
+    const Int64 now_seconds = static_cast<Int64>(std::time(nullptr));
+    std::unordered_set<String> candidates;
+    for (const auto & pid : block_partitions)
+    {
+        const size_t dash = pid.find('-');
+        UInt64 tier_u64 = 0;
+        UInt64 window_id = 0;
+        if (dash == String::npos || !tryParse<UInt64>(tier_u64, std::string_view(pid).substr(0, dash))
+            || !tryParse<UInt64>(window_id, std::string_view(pid).substr(dash + 1))
+            || tier_u64 >= PartitionTierRollupPolicy::NUM_TIERS - 1)
+            continue;
+        if (policy->isChildWindowExpired(static_cast<UInt8>(tier_u64), window_id, now_seconds))
+            candidates.insert(pid);
+    }
+
+    if (candidates.empty())
+        return 0;
+
+    const size_t before = candidates.size();
+    pruneCoalescedChildBlockNumbers(candidates);
+    return before;
+}
+
+void StorageReplicatedMergeTree::pruneCoalescedChildBlockNumbers(const std::unordered_set<String> & candidate_partitions)
+{
+    if (candidate_partitions.empty())
+        return;
+
+    auto raw_zk = getZooKeeper();
+    std::unordered_map<String, Coordination::Stat> stat_before_by_partition;
+    for (const auto & src_pid : candidate_partitions)
+    {
+        Coordination::Stat stat{};
+        if (raw_zk->exists(zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers", src_pid), &stat) && stat.numChildren == 0)
+            stat_before_by_partition.emplace(src_pid, stat);
+    }
+    if (stat_before_by_partition.empty())
+        return;
+
+    queue.pullLogsToQueue(raw_zk, {}, ReplicatedMergeTreeQueue::OTHER);
+
+    std::unordered_set<String> referenced_partitions;
+    {
+        std::lock_guard lock(queue.state_mutex);
+        for (const auto & entry : queue.queue)
+        {
+            if (!entry->new_part_name.empty())
+            {
+                if (auto pinfo = MergeTreePartInfo::tryParsePartName(entry->new_part_name, format_version))
+                    referenced_partitions.insert(pinfo->getPartitionId());
+            }
+            for (const auto & src_part : entry->source_parts)
+            {
+                if (auto pinfo = MergeTreePartInfo::tryParsePartName(src_part, format_version))
+                    referenced_partitions.insert(pinfo->getPartitionId());
+            }
+        }
+    }
+    {
+        auto parts_lock = readLockParts();
+        for (const auto & part : getDataPartsStateRange(DataPartState::Active))
+        {
+            if (!part->isEmpty())
+                referenced_partitions.insert(part->info.getPartitionId());
+        }
+    }
+
+    Strings replicas = raw_zk->getChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas"));
+    for (const auto & replica : replicas)
+    {
+        Strings rep_parts;
+        if (raw_zk->tryGetChildren(zkutil::joinZooKeeperPath(zookeeper_path, "replicas", replica, "parts"), rep_parts) == Coordination::Error::ZOK)
+        {
+            for (const auto & pname : rep_parts)
+            {
+                if (auto pinfo = MergeTreePartInfo::tryParsePartName(pname, format_version))
+                    referenced_partitions.insert(pinfo->getPartitionId());
+            }
+        }
+    }
+
+    /// Keep parent tier directories while any child tier window still has parts or pending entries.
+    Strings ancestors;
+    for (const auto & pid : referenced_partitions)
+    {
+        const size_t dash = pid.find('-');
+        UInt64 tier_u64 = 0;
+        UInt64 window_id = 0;
+        if (dash != String::npos
+            && tryParse<UInt64>(tier_u64, std::string_view(pid).substr(0, dash))
+            && tryParse<UInt64>(window_id, std::string_view(pid).substr(dash + 1)))
+        {
+            while (tier_u64 + 1 < PartitionTierRollupPolicy::NUM_TIERS)
+            {
+                ++tier_u64;
+                window_id = PartitionTierRollupPolicy::getParentWindowId(window_id);
+                ancestors.push_back(fmt::format("{}-{}", tier_u64, window_id));
+            }
+        }
+    }
+    for (auto & anc : ancestors)
+        referenced_partitions.insert(std::move(anc));
+
+    for (const auto & [src_pid, stat_before] : stat_before_by_partition)
+    {
+        if (referenced_partitions.contains(src_pid))
+            continue;
+
+        const String partition_path = zkutil::joinZooKeeperPath(zookeeper_path, "block_numbers", src_pid);
+        Coordination::Stat stat_after{};
+        if (!raw_zk->exists(partition_path, &stat_after)
+            || stat_after.numChildren != 0
+            || stat_after.cversion != stat_before.cversion
+            || stat_after.czxid != stat_before.czxid)
+            continue;
+
+        if (raw_zk->tryRemove(partition_path, stat_after.version) == Coordination::Error::ZOK)
+            tryRemoveNodeCache(partition_path);
+    }
+}
+
 MergeTreeData::MutableDataPartPtr StorageReplicatedMergeTree::attachPartHelperFoundValidPart(const LogEntry & entry, PartsTemporaryRename & rename_parts) const
 {
     if (format_version != MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
@@ -2730,7 +2961,7 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
 
     const bool is_get_or_attach = entry.type == LogEntry::GET_PART || entry.type == LogEntry::ATTACH_PART;
 
-    if (is_get_or_attach || entry.type == LogEntry::MERGE_PARTS || entry.type == LogEntry::MUTATE_PART)
+    if (is_get_or_attach || entry.type == LogEntry::MERGE_PARTS || entry.type == LogEntry::COALESCE_PARTITIONS || entry.type == LogEntry::MUTATE_PART)
     {
         /// If we already have this part or a part covering it, we do not need to do anything.
         /// The part may be still in the PreActive -> Active transition so we first search
@@ -2826,6 +3057,7 @@ bool StorageReplicatedMergeTree::executeLogEntry(LogEntry & entry)
         case LogEntry::GET_PART:
             return executeFetch(entry);
         case LogEntry::MERGE_PARTS:
+        case LogEntry::COALESCE_PARTITIONS:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Merge has to be executed by another function");
         case LogEntry::MUTATE_PART:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Mutation has to be executed by another function");
@@ -3014,8 +3246,58 @@ bool StorageReplicatedMergeTree::executeFetch(LogEntry & entry, bool need_to_che
             throw;
         }
 
-        if (entry.type == LogEntry::MERGE_PARTS)
+        if (entry.type == LogEntry::MERGE_PARTS || entry.type == LogEntry::COALESCE_PARTITIONS)
             ProfileEvents::increment(ProfileEvents::ReplicatedPartFetchesOfMerged);
+
+        if (entry.type == LogEntry::COALESCE_PARTITIONS)
+        {
+            PartsToRemoveFromZooKeeper parts_to_remove;
+            std::unordered_set<String> emptied_child_partitions;
+            {
+                auto parts_lock = lockParts();
+                DataPartsVector active_src_parts;
+                for (const auto & src_name : entry.source_parts)
+                {
+                    if (auto local_part = getPartIfExistsUnlocked(src_name, {MergeTreeDataPartState::Active}, parts_lock))
+                    {
+                        active_src_parts.push_back(local_part);
+                        parts_to_remove.emplace_back(DataPartPtr{local_part}, /*was_active=*/true);
+                    }
+                    else if (auto outdated_part = getPartIfExistsUnlocked(src_name, {MergeTreeDataPartState::Outdated, MergeTreeDataPartState::Deleting}, parts_lock))
+                    {
+                        parts_to_remove.emplace_back(std::move(outdated_part), /*was_active=*/false);
+                    }
+                }
+                if (!active_src_parts.empty())
+                    removePartsFromWorkingSet(NO_TRANSACTION_RAW, active_src_parts, /*clear_without_timeout=*/false, parts_lock);
+
+                for (const auto & src_name : entry.source_parts)
+                {
+                    if (auto pinfo = MergeTreePartInfo::tryParsePartName(src_name, format_version))
+                    {
+                        const String & src_pid = pinfo->getPartitionId();
+                        if (getDataPartsVectorInPartitionForInternalUsage(
+                                {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active}, src_pid, parts_lock).empty())
+                        {
+                            if (emptied_child_partitions.insert(src_pid).second)
+                            {
+                                for (const auto & old_in_pid : getDataPartsVectorInPartitionForInternalUsage(
+                                         {MergeTreeDataPartState::Outdated, MergeTreeDataPartState::Deleting}, src_pid, parts_lock))
+                                {
+                                    parts_to_remove.emplace_back(DataPartPtr{old_in_pid}, /*was_active=*/false);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (!parts_to_remove.empty())
+            {
+                removePartsFromZooKeeperWithRetries(parts_to_remove);
+                cleanup_thread.wakeup();
+            }
+            pruneCoalescedChildBlockNumbers(emptied_child_partitions);
+        }
     }
     catch (...)
     {
@@ -4547,7 +4829,7 @@ bool StorageReplicatedMergeTree::scheduleDataProcessingJob(BackgroundJobsAssigne
             }, common_assignee_trigger, getStorageID()));
         return true;
     }
-    if (job_type == LogEntry::MERGE_PARTS)
+    if (job_type == LogEntry::MERGE_PARTS || job_type == LogEntry::COALESCE_PARTITIONS)
     {
         auto task = std::make_shared<MergeFromLogEntryTask>(selected_entry, *this, common_assignee_trigger);
         assignee.scheduleMergeMutateTask(task);
@@ -4750,7 +5032,15 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
 
                 future_merged_part = std::move(*constructed_part);
 
+                std::optional<EphemeralLockInZooKeeper> coalesce_block_lock;
+                if (future_merged_part->target_partition.has_value())
+                {
+                    coalesce_block_lock.emplace(allocateBlockNumber(future_merged_part->part_info.getPartitionId(), zookeeper));
+                    future_merged_part->setResultBlockNumber(coalesce_block_lock->getNumber());
+                }
+
                 bool cleanup = future_merged_part->final
+                    && !future_merged_part->target_partition.has_value()
                     && (*storage_settings_ptr)[MergeTreeSetting::allow_experimental_replacing_merge_with_cleanup]
                     && (*storage_settings_ptr)[MergeTreeSetting::enable_replacing_merge_with_cleanup_for_min_age_to_force_merge]
                     && (*storage_settings_ptr)[MergeTreeSetting::min_age_to_force_merge_seconds]
@@ -4769,7 +5059,10 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                     /*bypass_min_unreserved_space=*/false,
                     nullptr,
                     merge_predicate->getVersion(),
-                    future_merged_part->merge_type);
+                    future_merged_part->merge_type,
+                    future_merged_part->target_tier,
+                    future_merged_part->target_tier_column_name,
+                    coalesce_block_lock ? &*coalesce_block_lock : nullptr);
 
                 if (create_result == CreateMergeEntryResult::Ok)
                     return AttemptStatus::EntryCreated;
@@ -4921,7 +5214,10 @@ StorageReplicatedMergeTree::CreateMergeEntryResult StorageReplicatedMergeTree::c
     bool bypass_min_unreserved_space,
     ReplicatedMergeTreeLogEntryData * out_log_entry,
     int32_t log_version,
-    MergeType merge_type)
+    MergeType merge_type,
+    std::optional<UInt8> coalesce_target_tier,
+    const String & coalesce_tier_column_name,
+    EphemeralLockInZooKeeper * coalesce_block_lock)
 {
     Strings exists_paths;
     exists_paths.reserve(parts.size());
@@ -4950,12 +5246,17 @@ StorageReplicatedMergeTree::CreateMergeEntryResult StorageReplicatedMergeTree::c
         return CreateMergeEntryResult::MissingPart;
 
     ReplicatedMergeTreeLogEntryData entry;
-    entry.type = LogEntry::MERGE_PARTS;
+    entry.type = coalesce_target_tier.has_value() ? LogEntry::COALESCE_PARTITIONS : LogEntry::MERGE_PARTS;
     entry.source_replica = replica_name;
     entry.new_part_name = merged_name;
     entry.new_part_uuid = merged_part_uuid;
     entry.new_part_format = merged_part_format;
     entry.merge_type = merge_type;
+    if (coalesce_target_tier.has_value())
+    {
+        entry.target_tier = *coalesce_target_tier;
+        entry.target_tier_column_name = coalesce_tier_column_name;
+    }
     entry.deduplicate = deduplicate;
     entry.deduplicate_by_columns = deduplicate_by_columns;
     entry.cleanup = cleanup;
@@ -4978,10 +5279,15 @@ StorageReplicatedMergeTree::CreateMergeEntryResult StorageReplicatedMergeTree::c
     ops.emplace_back(zkutil::makeSetRequest(
         zkutil::joinZooKeeperPath(zookeeper_path, "log"), "", log_version)); /// Check and update version.
 
+    if (coalesce_block_lock)
+        coalesce_block_lock->getUnlockOp(ops);
+
     Coordination::Error code = zookeeper->tryMulti(ops, responses);
 
     if (code == Coordination::Error::ZOK)
     {
+        if (coalesce_block_lock)
+            coalesce_block_lock->assumeUnlocked();
         String path_created = dynamic_cast<const Coordination::CreateResponse &>(*responses.front()).path_created;
         entry.znode_name = path_created.substr(path_created.find_last_of('/') + 1);
 
@@ -6838,11 +7144,13 @@ bool StorageReplicatedMergeTree::optimize(
         LOG_DEBUG(log, "Cleanup the ReplicatedMergeTree.");
     }
 
+    bool suppress_noop_throw = false;
+    bool only_tier_rollup_mode = false;
     auto handle_noop = [&]<typename... Args>(FormatStringHelper<Args...> fmt_string, Args && ...args)
     {
         PreformattedMessage message = fmt_string.format(std::forward<Args>(args)...);
         LOG_DEBUG(log, message);
-        if (query_context->getSettingsRef()[Setting::optimize_throw_if_noop])
+        if (!suppress_noop_throw && query_context->getSettingsRef()[Setting::optimize_throw_if_noop])
             throw Exception(std::move(message), ErrorCodes::CANNOT_ASSIGN_OPTIMIZE);
         return false;
     };
@@ -6901,11 +7209,12 @@ bool StorageReplicatedMergeTree::optimize(
                         MergeSelectorApplier(
                             /*merge_constraints=*/{{max_source_parts_bytes_for_merge, max_result_part_rows, max_parts_to_merge_for_memory}},
                             /*merge_with_ttl_allowed=*/false,
-                            /*aggressive=*/true,
+                            /*aggressive=*/!only_tier_rollup_mode,
                             /*range_filter_=*/nullptr,
                             /*storage_id_=*/getStorageID()
                         ),
-                        /*partitions_hint=*/std::nullopt);
+                        /*partitions_hint=*/std::nullopt,
+                        only_tier_rollup_mode);
                 }
                 else
                 {
@@ -6973,7 +7282,14 @@ bool StorageReplicatedMergeTree::optimize(
             /// (plain OPTIMIZE) path selected parts under the headroom-respecting limit instead.
             /// With the setting disabled there is no headroom to bypass, and the bit stays off the
             /// wire so mixed-version rolling upgrades keep parsing OPTIMIZE entries.
-            const bool bypass_min_unreserved_space = !partition_id.empty()
+            std::optional<EphemeralLockInZooKeeper> coalesce_block_lock;
+            if (select_merge_result.value()->target_partition.has_value())
+            {
+                coalesce_block_lock.emplace(allocateBlockNumber(select_merge_result.value()->part_info.getPartitionId(), zookeeper));
+                select_merge_result.value()->setResultBlockNumber(coalesce_block_lock->getNumber());
+            }
+
+            const bool bypass_min_unreserved_space = (!partition_id.empty() || select_merge_result.value()->target_partition.has_value())
                 && (*getSettings())[MergeTreeSetting::min_unreserved_disk_space_for_merge] > 0;
             CreateMergeEntryResult create_result = createLogEntryToMergeParts(
                 zookeeper,
@@ -6984,11 +7300,14 @@ bool StorageReplicatedMergeTree::optimize(
                 select_merge_result.value()->part_format,
                 deduplicate,
                 deduplicate_by_columns,
-                cleanup,
+                cleanup && !select_merge_result.value()->target_partition.has_value(),
                 bypass_min_unreserved_space,
                 &merge_entry,
                 merge_predicate->getVersion(),
-                select_merge_result.value()->merge_type);
+                select_merge_result.value()->merge_type,
+                select_merge_result.value()->target_tier,
+                select_merge_result.value()->target_tier_column_name,
+                coalesce_block_lock ? &*coalesce_block_lock : nullptr);
 
             if (create_result == CreateMergeEntryResult::MissingPart)
             {
@@ -7024,10 +7343,15 @@ bool StorageReplicatedMergeTree::optimize(
         for (const DataPartPtr & part : data_parts)
             partition_ids.emplace(part->info.getPartitionId());
 
+        const bool has_tier_policy = !(*getSettings())[MergeTreeSetting::partition_tier_rollup_policy].value.empty();
+        if (has_tier_policy)
+            suppress_noop_throw = true;
+
         for (const String & partition_id : partition_ids)
         {
-            assigned = try_assign_merge(partition_id);
-            if (!assigned)
+            if (try_assign_merge(partition_id))
+                assigned = true;
+            else if (!has_tier_policy)
                 break;
         }
     }
@@ -7044,6 +7368,53 @@ bool StorageReplicatedMergeTree::optimize(
     WatchEventByPath watch_events;
     for (auto & merge_entry : merge_entries)
         waitForLogEntryToBeProcessedIfNecessary(merge_entry, query_context, watch_events);
+
+    if (!partition && final && !(*getSettings())[MergeTreeSetting::partition_tier_rollup_policy].value.empty())
+    {
+        suppress_noop_throw = true;
+        only_tier_rollup_mode = true;
+        bool did_tier_merge = false;
+        while (true)
+        {
+            merge_entries.clear();
+            auto tier_lock = lockForShare(query_context->getCurrentQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+            const bool tier_assigned = try_assign_merge({});
+            tier_lock.reset();
+            if (!tier_assigned)
+            {
+                if (queue.countMergesAndPartMutations().merges > 0)
+                {
+                    const auto wait_timeout = query_context->getSettingsRef()[Setting::receive_timeout].totalMilliseconds();
+                    waitForProcessingQueue(wait_timeout, SyncReplicaMode::DEFAULT, {});
+                    continue;
+                }
+                break;
+            }
+            assigned = true;
+            did_tier_merge = true;
+            for (auto & merge_entry : merge_entries)
+                waitForLogEntryToBeProcessedIfNecessary(merge_entry, query_context, watch_events);
+        }
+
+        if (did_tier_merge)
+        {
+            only_tier_rollup_mode = false;
+            merge_entries.clear();
+            auto post_lock = lockForShare(query_context->getCurrentQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+            DataPartsVector post_parts = getVisibleDataPartsVector(query_context);
+            std::unordered_set<String> post_pids;
+            for (const DataPartPtr & part : post_parts)
+            {
+                if (!part->isEmpty())
+                    post_pids.emplace(part->info.getPartitionId());
+            }
+            for (const String & pid : post_pids)
+                try_assign_merge(pid);
+            post_lock.reset();
+            for (auto & merge_entry : merge_entries)
+                waitForLogEntryToBeProcessedIfNecessary(merge_entry, query_context, watch_events);
+        }
+    }
 
     return assigned;
 }
@@ -8221,7 +8592,7 @@ EphemeralLockInZooKeeper StorageReplicatedMergeTree::allocateBlockNumber(
     String block_numbers_path = zkutil::joinZooKeeperPath(zookeeper_table_path, "block_numbers");
     String partition_path = zkutil::joinZooKeeperPath(block_numbers_path, partition_id);
 
-    if (!existsNodeCached(zookeeper, partition_path))
+    auto ensure_partition_path = [&]()
     {
         Coordination::Requests ops;
         /// Check that table is not being dropped ("host" is the first node that is removed on replica drop)
@@ -8236,18 +8607,35 @@ EphemeralLockInZooKeeper StorageReplicatedMergeTree::allocateBlockNumber(
         Coordination::Error code = zookeeper->tryMulti(ops, responses);
         if (code != Coordination::Error::ZOK && code != Coordination::Error::ZNODEEXISTS)
             zkutil::KeeperMultiException::check(code, ops, responses);
-    }
+    };
+
+    const bool had_cached_node = existsNodeCached(zookeeper, partition_path);
+    if (!had_cached_node)
+        ensure_partition_path();
 
     const String block_prefix_path = zkutil::joinZooKeeperPath(partition_path, "block-");
     LOG_TRACE(log, "Allocating block number at {}", block_prefix_path);
 
-    auto lock = createEphemeralLockInZooKeeper(
-        block_prefix_path, zkutil::joinZooKeeperPath(zookeeper_table_path, "temp"), zookeeper, zookeeper_block_id_paths, znode_data);
+    std::optional<EphemeralLockInZooKeeper> lock;
+    try
+    {
+        lock.emplace(createEphemeralLockInZooKeeper(
+            block_prefix_path, zkutil::joinZooKeeperPath(zookeeper_table_path, "temp"), zookeeper, zookeeper_block_id_paths, znode_data));
+    }
+    catch (const Coordination::Exception & e)
+    {
+        if (!had_cached_node || e.code != Coordination::Error::ZNONODE)
+            throw;
+        tryRemoveNodeCache(partition_path);
+        ensure_partition_path();
+        lock.emplace(createEphemeralLockInZooKeeper(
+            block_prefix_path, zkutil::joinZooKeeperPath(zookeeper_table_path, "temp"), zookeeper, zookeeper_block_id_paths, znode_data));
+    }
 
-    if (lock.isLocked())
-        LOG_TRACE(log, "Allocated block number {} in partition {}", lock.getNumber(), partition_id);
+    if (lock->isLocked())
+        LOG_TRACE(log, "Allocated block number {} in partition {}", lock->getNumber(), partition_id);
 
-    return lock;
+    return std::move(*lock);
 }
 
 Strings StorageReplicatedMergeTree::tryWaitForAllReplicasToProcessLogEntry(

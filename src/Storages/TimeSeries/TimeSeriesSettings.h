@@ -18,6 +18,7 @@ struct TimeSeriesSettingsImpl;
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, DataType) \
     M(CLASS_NAME, Map) \
+    M(CLASS_NAME, String) \
     M(CLASS_NAME, UInt64) \
 
 TIMESERIES_SETTINGS_SUPPORTED_TYPES(TimeSeriesSettings, DECLARE_SETTING_TRAIT)
@@ -54,6 +55,9 @@ struct TimeSeriesSettings
 
     /// Whether the table has the "recent samples" target.
     [[nodiscard]] bool isRecentSamplesTargetEnabled() const;
+
+    /// Whether the "samples" table uses progressive partition tiers (`_tier` column and `samples_partition_tiers`).
+    [[nodiscard]] bool hasProgressiveSamplesPartitions() const;
 
     /// Whether the table has the "time ranges" target.
     [[nodiscard]] bool isTimeRangesTargetEnabled() const;

@@ -4,7 +4,9 @@
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/MergeTree/PartitionTierRollup.h>
 #include <Storages/StorageInMemoryMetadata.h>
+#include <IO/ReadHelpers.h>
 
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ThreadStatus.h>
@@ -48,6 +50,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsBool min_age_to_force_merge_on_partition_only;
     extern const MergeTreeSettingsUInt64 min_age_to_force_merge_seconds;
     extern const MergeTreeSettingsBool enable_max_bytes_limit_for_min_age_to_force_merge;
+    extern const MergeTreeSettingsString partition_tier_rollup_policy;
     extern const MergeTreeSettingsUInt64 number_of_free_entries_in_pool_to_execute_optimize_entire_partition;
     extern const MergeTreeSettingsBool apply_patches_on_merge;
 }
@@ -339,7 +342,8 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     const PartsCollectorPtr & parts_collector,
     const MergePredicatePtr & merge_predicate,
     const MergeSelectorApplier & selector,
-    const std::optional<PartitionIdsHint> & partitions_hint)
+    const std::optional<PartitionIdsHint> & partitions_hint,
+    bool only_tier_rollup)
 {
     const auto context = data.getContext();
     const auto settings = data.getSettings();
@@ -368,26 +372,113 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     }
 
     const auto & partitions_stats = collected.partitions_stats;
-    auto merge_choices = chooseMergesFrom(
-        selector, *merge_predicate,
-        ranges, partitions_stats, metadata_snapshot, settings,
-        can_use_ttl_merges, current_time, log);
-
-    if (!merge_choices.empty())
+    if (!only_tier_rollup)
     {
-        updateTTLMergeTimes(merge_choices, settings, current_time);
-        return merge_choices;
+        auto merge_choices = chooseMergesFrom(
+            selector, *merge_predicate,
+            ranges, partitions_stats, metadata_snapshot, settings,
+            can_use_ttl_merges, current_time, log);
+
+        if (!merge_choices.empty())
+        {
+            updateTTLMergeTimes(merge_choices, settings, current_time);
+            return merge_choices;
+        }
+
+        if (auto best = getBestPartitionToOptimizeEntire(selector.merge_constraints[0].max_size_bytes, selector.merge_constraints[0].max_parts, context, settings, partitions_stats, log); !best.empty())
+        {
+            return selectAllPartsToMergeWithinPartition(
+                metadata_snapshot,
+                parts_collector,
+                merge_predicate,
+                /*partition_id=*/best,
+                /*force_full_partition_merge=*/true,
+                /*skip_merged_partition=*/true);
+        }
     }
 
-    if (auto best = getBestPartitionToOptimizeEntire(selector.merge_constraints[0].max_size_bytes, selector.merge_constraints[0].max_parts, context, settings, partitions_stats, log); !best.empty())
+    const String & tier_policy_spec = (*settings)[MergeTreeSetting::partition_tier_rollup_policy].value;
+    if (!tier_policy_spec.empty()
+        && (!partitions_hint.has_value() || partitions_hint->size() > 1)
+        && metadata_snapshot->hasPartitionKey())
     {
-        return selectAllPartsToMergeWithinPartition(
-            metadata_snapshot,
-            parts_collector,
-            merge_predicate,
-            /*partition_id=*/best,
-            /*force_full_partition_merge=*/true,
-            /*skip_merged_partition=*/true);
+        String parse_error;
+        if (const auto policy = PartitionTierRollupPolicy::tryParse(tier_policy_spec, parse_error))
+        {
+            const auto & constraint = selector.merge_constraints[0];
+            struct CandidateGroup
+            {
+                UInt8 src_tier = 0;
+                UInt64 parent_window_id = 0;
+                PartsRange parts;
+                size_t total_size = 0;
+                size_t total_rows = 0;
+            };
+
+            std::map<std::pair<UInt8, UInt64>, CandidateGroup> groups;
+            for (const auto & range : ranges)
+            {
+                for (const auto & part : range)
+                {
+                    if (part.rows == 0 || part.is_in_volume_where_merges_avoid)
+                        continue;
+
+                    const std::string_view pid = part.info.getPartitionId();
+                    const size_t dash = pid.find('-');
+                    if (dash == std::string_view::npos)
+                        continue;
+
+                    UInt64 tier_u64 = 0;
+                    UInt64 window_id = 0;
+                    if (!tryParse<UInt64>(tier_u64, pid.substr(0, dash))
+                        || !tryParse<UInt64>(window_id, pid.substr(dash + 1))
+                        || tier_u64 >= PartitionTierRollupPolicy::NUM_TIERS - 1)
+                        continue;
+
+                    const auto src_tier = static_cast<UInt8>(tier_u64);
+                    if (!policy->isChildWindowExpired(src_tier, window_id, current_time))
+                        continue;
+
+                    const UInt64 parent_window_id = PartitionTierRollupPolicy::getParentWindowId(window_id);
+                    auto & group = groups[{src_tier, parent_window_id}];
+                    group.src_tier = src_tier;
+                    group.parent_window_id = parent_window_id;
+
+                    if ((constraint.max_parts && group.parts.size() >= constraint.max_parts)
+                        || (constraint.max_size_bytes && !group.parts.empty() && group.total_size + part.size > constraint.max_size_bytes)
+                        || (constraint.max_size_rows && !group.parts.empty() && group.total_rows + part.rows > constraint.max_size_rows))
+                        continue;
+
+                    group.total_size += part.size;
+                    group.total_rows += part.rows;
+                    group.parts.push_back(part);
+                }
+            }
+
+            for (auto & [_, group] : groups)
+            {
+                if (group.parts.empty())
+                    continue;
+                if (constraint.max_size_bytes && group.total_size > constraint.max_size_bytes)
+                    continue;
+
+                const auto dst_tier = static_cast<UInt8>(group.src_tier + 1);
+                MergeTreePartition dst_partition(Row{Field{UInt64{dst_tier}}, Field{group.parent_window_id}});
+                const auto adjusted_key = MergeTreePartition::adjustPartitionKey(metadata_snapshot, context);
+                if (adjusted_key.sample_block.columns() != 2)
+                    break;
+
+                MergeSelectorChoice choice;
+                choice.range = std::move(group.parts);
+                choice.merge_type = MergeType::Regular;
+                choice.merge_coverage = MergeCoverage::FullPartition;
+                choice.target_partition_id = dst_partition.getID(adjusted_key.sample_block);
+                choice.target_partition = std::move(dst_partition);
+                choice.target_tier = dst_tier;
+                choice.target_tier_column_name = policy->tier_column_name;
+                return MergeSelectorChoices{std::move(choice)};
+            }
+        }
     }
 
     return std::unexpected(SelectMergeFailure{

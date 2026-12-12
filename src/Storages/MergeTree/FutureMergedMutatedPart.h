@@ -27,12 +27,27 @@ struct FutureMergedMutatedPart
     std::vector<std::string> blocking_parts_to_remove;
     MergeType merge_type = MergeType::Regular;
     bool final = false;
+    std::optional<MergeTreePartition> target_partition;
+    std::optional<UInt8> target_tier;
+    String target_tier_column_name;
 
-    [[nodiscard]] const MergeTreePartition & getPartition() const { return parts.front()->partition; }
+    [[nodiscard]] const MergeTreePartition & getPartition() const
+    {
+        return target_partition ? *target_partition : parts.front()->partition;
+    }
     [[nodiscard]] bool isResultPatch() const { return !parts.empty() && parts.front()->info.isPatch();}
 
     void assign(MergeTreeData::DataPartsVector parts_, MergeTreeData::DataPartsVector patch_parts_, ProjectionDescriptionRawPtr projection);
     void assign(MergeTreeData::DataPartsVector parts_, MergeTreeData::DataPartsVector patch_parts_, MergeTreeDataPartFormat future_part_format);
+    void assignCrossPartition(
+        MergeTreeData::DataPartsVector parts_,
+        MergeTreePartition target_partition_,
+        const String & target_partition_id,
+        Int64 block_number,
+        UInt8 target_tier_,
+        String target_tier_column_name_,
+        std::optional<MergeTreeDataPartFormat> explicit_part_format = std::nullopt);
+    void setResultBlockNumber(Int64 block_number);
 
     /// Raise the mutation version of the result part above what `assign` derived from the sources.
     /// Used to record mutations that the operation materializes by itself, so that they are not

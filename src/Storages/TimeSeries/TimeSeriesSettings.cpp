@@ -7,6 +7,7 @@
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
+#include <Storages/MergeTree/PartitionTierRollup.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
@@ -30,7 +31,8 @@ namespace ErrorCodes
     DECLARE(Map, tags_to_columns, Map{}, "Map specifying which tags should be put to separate columns of the 'tags' table. Syntax: {'tag1': 'column1', 'tag2' : column2, ...}", 0) \
     DECLARE(Bool, store_time_ranges, true, "If set to true then the table stores the time range (the minimum and the maximum timestamp) of each time series in the 'time ranges' target table, and uses it to filter time series by time. Not applicable to tables of version 7 or earlier, they use the 'store_min_time_and_max_time' setting instead", 0) \
     DECLARE(UInt64, samples_bucket_step_seconds, 3600, "The length in seconds of the time buckets of the 'samples' table: a row of the table contains the samples of one time series with timestamps in one bucket, and the 'bucket' column contains the start of the bucket, i.e. the timestamp rounded down to a multiple of this setting. The default is 1 hour; the effective value is pinned into the table definition at CREATE time. Requires 'version' to be at least 11", 0) \
-    DECLARE(ASTFunction, samples_partition_by, String{}, "Partition key of the inner 'samples' table, for example 'toStartOfWeek(bucket)'. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, 'toYYYYMM(toDateTime(bucket, 'UTC'))' is used, i.e. one partition per month. Requires 'version' to be at least 11", 0) \
+    DECLARE(ASTFunction, samples_partition_by, String{}, "Partition key of the inner 'samples' table, for example 'toStartOfWeek(bucket)'. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, 'toYYYYMM(toDateTime(bucket, 'UTC'))' is used on versions 11 to 14, or 'samples_partition_tiers' on version 15 and later. Requires 'version' to be at least 11", 0) \
+    DECLARE(String, samples_partition_tiers, String{PartitionTierRollupPolicy::DEFAULT_TIME_SERIES_SPEC}, "Progressive calendar partition tiers for the inner 'samples' table in the form '<age0>:<nh>[:<gran>:<bytes>],<age1>:1d[:<gran>:<bytes>],inf:1mo[:<gran>:<bytes>]'. Empty string disables progressive tiers and falls back to 'samples_partition_by'. Requires 'version' to be at least 15", 0) \
     DECLARE(UInt64, samples_index_granularity, 256, "Sets 'index_granularity' of the inner 'samples' table. When set explicitly, it overrides 'index_granularity' from the engine declaration. Ignored for a non-MergeTree engine. The default is 32768 for tables of version 10 or earlier, which store one sample per row", 0) \
     DECLARE(UInt64, samples_index_granularity_bytes, 262144, "Sets 'index_granularity_bytes' of the inner 'samples' table. When set explicitly, it overrides 'index_granularity_bytes' from the engine declaration. Ignored for a non-MergeTree engine. Requires 'version' to be at least 11", 0) \
     DECLARE(UInt64, recent_samples_ttl_seconds, 345600, "Retention of the additional 'recent samples' target table, which every inserted sample is written to as well. An inner recent samples table always gets 'TTL toDateTime(bucket) + toIntervalSecond(recent_samples_ttl_seconds + recent_samples_bucket_step_seconds)' derived from this setting (overriding any TTL from the engine declaration; tables of version 10 or earlier get 'TTL toDateTime(timestamp) + toIntervalSecond(recent_samples_ttl_seconds)'). Queries whose time range fits in the TTL window prefer the recent samples table to the main samples table (see the query-level setting 'time_series_prefer_recent_samples_table'). The default is 4 days; set to 0 to disable the recent samples table", 0) \
@@ -138,7 +140,15 @@ bool TimeSeriesSettings::hasBuiltin(std::string_view name)
 
 bool TimeSeriesSettings::isRecentSamplesTargetEnabled() const
 {
-    return (*this)[TimeSeriesSetting::recent_samples_ttl_seconds] != 0;
+    return ((*this)[TimeSeriesSetting::version] < TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS)
+        && ((*this)[TimeSeriesSetting::recent_samples_ttl_seconds] != 0);
+}
+
+bool TimeSeriesSettings::hasProgressiveSamplesPartitions() const
+{
+    return ((*this)[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS)
+        && !(*this)[TimeSeriesSetting::samples_partition_by].value
+        && !(*this)[TimeSeriesSetting::samples_partition_tiers].value.empty();
 }
 
 bool TimeSeriesSettings::isTimeRangesTargetEnabled() const
@@ -221,6 +231,24 @@ void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
     check_setting_requires_version("tags_bucket_step_seconds", TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS);
     check_setting_requires_version("tags_partition_by", TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS);
     check_bucket_step(settings[TimeSeriesSetting::tags_bucket_step_seconds], "tags_bucket_step_seconds");
+
+    check_setting_requires_version("samples_partition_tiers", TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS);
+    if (version >= TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS)
+    {
+        const auto & tiers_spec = settings[TimeSeriesSetting::samples_partition_tiers].value;
+        if (!tiers_spec.empty())
+        {
+            if (settings.isChanged("samples_partition_tiers") && settings[TimeSeriesSetting::samples_partition_by].value)
+                throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                    "Settings `samples_partition_tiers` and `samples_partition_by` cannot be used together");
+            (void)PartitionTierRollupPolicy::parse(tiers_spec);
+        }
+
+        if (settings.isChanged("recent_samples_ttl_seconds") && settings[TimeSeriesSetting::recent_samples_ttl_seconds].value != 0)
+            throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                "Setting `recent_samples_ttl_seconds` cannot be non-zero for tables of version {} or later",
+                TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS);
+    }
 
     if (settings.hasMinTimeAndMaxTimeInTagsTable())
     {
@@ -338,8 +366,9 @@ void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
                 throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
                     "Setting `tags_to_columns`: tag name `{}` is reserved for the TimeSeries tags table", tag_name);
             /// The tags table has the column `bucket` from version MIN_WITH_BUCKETED_TAGS, a table of an earlier version can use the name.
-            const bool is_reserved = reserved_column_names.contains(column_name)
-                && ((column_name != TimeSeriesColumnNames::Bucket) || (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS));
+            const bool is_reserved = (reserved_column_names.contains(column_name)
+                    && ((column_name != TimeSeriesColumnNames::Bucket) || (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS)))
+                || (column_name == TimeSeriesColumnNames::Tier && version >= TimeSeriesVersion::MIN_WITH_PROGRESSIVE_SAMPLES_PARTITIONS);
             if (is_reserved)
                 throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
                     "Setting `tags_to_columns`: column name `{}` is reserved for the TimeSeries tags table", column_name);

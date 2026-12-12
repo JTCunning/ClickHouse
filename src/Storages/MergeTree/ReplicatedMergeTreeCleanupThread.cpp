@@ -92,6 +92,7 @@ Float32 ReplicatedMergeTreeCleanupThread::iterate()
         cleaned_other += clearOldMutations();
         cleaned_part_like += storage.clearEmptyParts();
         cleaned_part_like += storage.clearUnusedPatchParts();
+        cleaned_other += storage.pruneExpiredTierBlockNumbers();
     }
 
     {

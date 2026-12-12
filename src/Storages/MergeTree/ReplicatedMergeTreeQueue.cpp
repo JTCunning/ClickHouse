@@ -575,6 +575,16 @@ void ReplicatedMergeTreeQueue::updateStateOnQueueEntryRemoval(
             removeCoveredPartsFromMutations(virtual_part_name, /*remove_part = */ !added, /*remove_covered_parts = */ true);
         }
 
+        if (entry->type == LogEntry::COALESCE_PARTITIONS)
+        {
+            for (size_t i = 1; i < entry_virtual_parts.size(); ++i)
+            {
+                current_parts.remove(entry_virtual_parts[i]);
+                virtual_parts.remove(entry_virtual_parts[i]);
+                removeCoveredPartsFromMutations(entry_virtual_parts[i], /*remove_part=*/true, /*remove_covered_parts=*/false);
+            }
+        }
+
         if (auto drop_range_part_name = entry->getDropRange(format_version))
         {
             if (entry->type == LogEntry::DROP_PART)
@@ -1049,6 +1059,15 @@ PartitionQueueRepresentation getQueueRepresentation(const std::list<ReplicatedMe
                     {MergeTreePartInfo::fromPartName(entry->new_part_name, format_version), entry->new_part_name});
                 break;
             }
+            case LogEntryType::COALESCE_PARTITIONS:
+            {
+                representations_by_znode[znode_name].produced_parts.push_back(
+                    {MergeTreePartInfo::fromPartName(entry->new_part_name, format_version), entry->new_part_name});
+                auto & dropped_parts = representations_by_znode[znode_name].dropped_parts;
+                for (const auto & src_name : entry->source_parts)
+                    dropped_parts.push_back(MergeTreePartInfo::fromPartName(src_name, format_version));
+                break;
+            }
             case LogEntryType::REPLACE_RANGE:
             {
                 /// Quite tricky entry, it both produce and drop parts (in some cases)
@@ -1397,7 +1416,7 @@ ReplicatedMergeTreeQueue::StringSet ReplicatedMergeTreeQueue::moveSiblingPartsFo
     Queue::iterator merge_entry = queue.end();
     for (Queue::iterator it = queue.begin(); it != queue.end(); ++it)
     {
-        if ((*it)->type == LogEntry::MERGE_PARTS || (*it)->type == LogEntry::MUTATE_PART)
+        if ((*it)->type == LogEntry::MERGE_PARTS || (*it)->type == LogEntry::COALESCE_PARTITIONS || (*it)->type == LogEntry::MUTATE_PART)
         {
             if (std::find((*it)->source_parts.begin(), (*it)->source_parts.end(), part_name)
                 != (*it)->source_parts.end())
@@ -1423,6 +1442,7 @@ ReplicatedMergeTreeQueue::StringSet ReplicatedMergeTreeQueue::moveSiblingPartsFo
             const auto t = (*it0)->type;
 
             if ((t == LogEntry::MERGE_PARTS ||
+                 t == LogEntry::COALESCE_PARTITIONS ||
                  t == LogEntry::GET_PART  ||
                  t == LogEntry::ATTACH_PART ||
                  t == LogEntry::MUTATE_PART)
@@ -1489,6 +1509,7 @@ void ReplicatedMergeTreeQueue::removePartProducingOpsInRange(
         bool is_simple_producing_op = type == LogEntry::GET_PART ||
                                       type == LogEntry::ATTACH_PART ||
                                       type == LogEntry::MERGE_PARTS ||
+                                      type == LogEntry::COALESCE_PARTITIONS ||
                                       type == LogEntry::MUTATE_PART;
         bool simple_op_covered = is_simple_producing_op && part_info.contains(MergeTreePartInfo::fromPartName((*it)->new_part_name, format_version));
         bool replace_range_covered = covering_entry && checkReplaceRangeCanBeRemoved(part_info, *it, *covering_entry);
@@ -1680,6 +1701,7 @@ UInt64 ReplicatedMergeTreeQueue::getPostponeTimeMsForEntry(const LogEntry & entr
         postpone_time_upper_bound_ms = (*data_settings)[MergeTreeSetting::max_postpone_time_for_failed_mutations_ms];
         break;
     case LogEntry::MERGE_PARTS:
+    case LogEntry::COALESCE_PARTITIONS:
         postpone_time_upper_bound_ms = (*data_settings)[MergeTreeSetting::max_postpone_time_for_failed_replicated_merges_ms];
         break;
     default:
@@ -1800,7 +1822,8 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
         }
     }
 
-    if (entry.type == LogEntry::MERGE_PARTS || entry.type == LogEntry::MUTATE_PART)
+    const bool is_merge_entry = (entry.type == LogEntry::MERGE_PARTS || entry.type == LogEntry::COALESCE_PARTITIONS);
+    if (is_merge_entry || entry.type == LogEntry::MUTATE_PART)
     {
         if (merger_mutator.merges_blocker.isCancelled())
         {
@@ -1809,7 +1832,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
             return false;
         }
 
-        if (entry.type == LogEntry::MERGE_PARTS && merges_delayed_after_startup)
+        if (is_merge_entry && merges_delayed_after_startup)
         {
             constexpr auto fmt_string = "Not executing log entry {} for part {} because merges are delayed after the table startup (delay_merges_after_startup_seconds).";
             LOG_TRACE(LogToStr(out_postpone_reason, log), fmt_string, entry.znode_name, entry.new_part_name);
@@ -1836,7 +1859,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
             auto part = data.getPartIfExists(name, {MergeTreeDataPartState::PreActive, MergeTreeDataPartState::Active, MergeTreeDataPartState::Outdated});
             if (part)
             {
-                if (entry.type == LogEntry::MERGE_PARTS)
+                if (is_merge_entry)
                     sum_parts_size_in_bytes += part->getExistingBytesOnDisk();
                 else
                     sum_parts_size_in_bytes += part->getBytesOnDisk();
@@ -1897,7 +1920,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
         /// background merges. Entries ordered by OPTIMIZE ... FINAL / OPTIMIZE ... PARTITION were
         /// selected without the headroom and carry bypass_min_unreserved_space, because honouring it
         /// here would postpone them forever (see #80006).
-        UInt64 max_source_parts_size = entry.type == LogEntry::MERGE_PARTS
+        UInt64 max_source_parts_size = is_merge_entry
             ? CompactionStatistics::getMaxSourcePartsBytesForMerge(
                 data, /*respect_min_unreserved_space=*/!entry.bypass_min_unreserved_space)
             : CompactionStatistics::getMaxSourcePartBytesForMutation(data);
@@ -1908,7 +1931,7 @@ bool ReplicatedMergeTreeQueue::shouldExecuteLogEntry(
           * because the leader replica does not assign merges of greater size (except OPTIMIZE PARTITION and OPTIMIZE FINAL).
           */
         bool ignore_max_size = false;
-        if (entry.type == LogEntry::MERGE_PARTS)
+        if (is_merge_entry)
         {
             ignore_max_size = max_source_parts_size == (*data_settings)[MergeTreeSetting::max_bytes_to_merge_at_max_space_in_pool];
 
@@ -2298,7 +2321,8 @@ ReplicatedMergeTreeQueue::OperationsInQueue ReplicatedMergeTreeQueue::countMerge
     size_t count_merges_with_ttl = 0;
     for (const auto & entry : queue)
     {
-        if (entry->type == ReplicatedMergeTreeLogEntry::MERGE_PARTS)
+        if (entry->type == ReplicatedMergeTreeLogEntry::MERGE_PARTS
+            || entry->type == ReplicatedMergeTreeLogEntry::COALESCE_PARTITIONS)
         {
             ++count_merges;
             if (isTTLMergeType(entry->merge_type))
@@ -2833,7 +2857,7 @@ ReplicatedMergeTreeQueue::Status ReplicatedMergeTreeQueue::getStatus() const
             }
         }
 
-        if (entry->type == LogEntry::MERGE_PARTS)
+        if (entry->type == LogEntry::MERGE_PARTS || entry->type == LogEntry::COALESCE_PARTITIONS)
         {
             ++res.merges_in_queue;
 

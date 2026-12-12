@@ -534,6 +534,9 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     ProfileEvents::increment(ProfileEvents::Merge);
     ProfileEvents::increment(ProfileEvents::MergeSourceParts, global_ctx->future_part->parts.size());
 
+    if (!global_ctx->parent_part)
+        global_ctx->data_settings = global_ctx->data->getSettingsForPartition(global_ctx->future_part->getPartition());
+
     // projection parts have different prefix and suffix compared to normal parts.
     // E.g. `proj_a.proj` for a normal projection merge and `proj_a.tmp_proj` for a projection materialization merge.
     String local_tmp_prefix = global_ctx->parent_part ? "" : TEMP_DIRECTORY_PREFIX;
@@ -624,6 +627,8 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
         builder->withPartType(global_ctx->future_part->part_format.part_type);
 
         global_ctx->new_data_part = std::move(*builder).build();
+        if (!global_ctx->parent_part)
+            global_ctx->data->applyTierGranularityToPart(global_ctx->future_part->getPartition(), global_ctx->new_data_part->index_granularity_info);
     }
 
     {
@@ -1562,6 +1567,9 @@ static bool hasPartOffsetOrIndexColumn(const ColumnsDescription & columns)
 
 MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext & global_ctx, const ExecuteAndFinalizeHorizontalPartRuntimeContext & ctx)
 {
+    if (global_ctx.future_part->target_tier.has_value())
+        return RowsReduction::Any;
+
     const auto & metadata = *global_ctx.metadata_snapshot;
     const auto mode = global_ctx.merging_params.mode;
 
@@ -2238,6 +2246,13 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::executeImpl() const
         size_t starting_offset = global_ctx->rows_written;
         global_ctx->rows_written += block.rows();
         ProfileEvents::increment(ProfileEvents::MergeWrittenRows, block.rows());
+        if (global_ctx->future_part->target_tier.has_value()
+            && !global_ctx->future_part->target_tier_column_name.empty()
+            && block.has(global_ctx->future_part->target_tier_column_name))
+        {
+            block.getByName(global_ctx->future_part->target_tier_column_name).column
+                = ColumnUInt8::create(block.rows(), *global_ctx->future_part->target_tier);
+        }
         const_cast<MergedBlockOutputStream &>(*global_ctx->to).write(block);
 
         if (global_ctx->rows_reduction != RowsReduction::None)
@@ -4278,7 +4293,7 @@ MergeAlgorithm MergeTask::ExecuteAndFinalizeHorizontalPart::chooseMergeAlgorithm
     const size_t total_size_bytes_uncompressed = global_ctx->merge_list_element_ptr->total_size_bytes_uncompressed;
     const auto & merge_tree_settings = global_ctx->data_settings;
 
-    if (global_ctx->deduplicate)
+    if (global_ctx->deduplicate || global_ctx->future_part->target_tier.has_value())
         return MergeAlgorithm::Horizontal;
 
     /// This is a merge of projection parts with filtering out rows of dropped parent rows.

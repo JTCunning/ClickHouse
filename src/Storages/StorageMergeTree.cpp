@@ -172,6 +172,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsString auto_statistics_types;
     extern const MergeTreeSettingsBool table_readonly;
     extern const MergeTreeSettingsBool share_nested_offsets;
+    extern const MergeTreeSettingsString partition_tier_rollup_policy;
 }
 
 namespace ErrorCodes
@@ -2160,7 +2161,8 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     std::unique_lock<std::mutex> & lock,
     const MergeTreeTransactionPtr & txn,
     bool optimize_skip_merged_partitions,
-    const std::function<void()> & on_wait_for_running_merges)
+    const std::function<void()> & on_wait_for_running_merges,
+    bool only_tier_rollup)
 {
     /// Merges are disabled for UNIQUE KEY tables: a background merge can outdate
     /// a DELETE's target part between part-resolution and marker publish (the
@@ -2217,11 +2219,19 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
         /// values of a single `UPDATE` and are never rewritten by a metadata mutation anyway.
         if (!future_part->isResultPatch())
         {
+            Int64 sources_data_version = future_part->part_info.getDataVersion();
+            if (future_part->target_partition.has_value())
+            {
+                sources_data_version = std::numeric_limits<Int64>::max();
+                for (const auto & src_part : future_part->parts)
+                    sources_data_version = std::min(sources_data_version, src_part->info.getDataVersion());
+            }
+
             /// `lock` is `currently_processing_in_background_mutex`, the same one `alter` publishes
             /// the new metadata and registers the rename mutation under, so the mutations read here
             /// match the `metadata_snapshot` this merge writes its result with.
             auto mutation_version = getMutationVersionForMergedPart(
-                future_part->part_info.getDataVersion(), future_part->part_info.getPartitionId(), lock);
+                sources_data_version, future_part->part_info.getPartitionId(), lock);
 
             if (!mutation_version)
                 return std::unexpected(SelectMergeFailure{
@@ -2231,7 +2241,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                         "because an earlier pending mutation is not materialized by the merge", future_part->name),
                 });
 
-            if (*mutation_version > future_part->part_info.getDataVersion())
+            if (*mutation_version > future_part->part_info.mutation)
                 future_part->raiseMutationVersion(*mutation_version);
         }
 
@@ -2258,11 +2268,19 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
             throw Exception(ErrorCodes::FAULT_INJECTED, "Failpoint mt_fail_selected_merge_before_start_once is triggered");
         });
 
+        std::unique_ptr<PlainCommittingBlockHolder> block_holder;
+        if (future_part->target_partition.has_value())
+        {
+            block_holder = allocateBlockNumber(CommittingBlock::Op::NewPart);
+            future_part->setResultBlockNumber(block_holder->block.number);
+        }
+
         uint64_t needed_disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts, true);
         auto tagger = std::make_unique<CurrentlyMergingPartsTagger>(future_part, needed_disk_space, *this, metadata_snapshot, false);
 
         auto entry = std::make_shared<MergeMutateSelectedEntry>(future_part, std::move(tagger), std::make_shared<MutationCommands>());
         entry->ttl_merge_slot = std::move(ttl_merge_slot);
+        entry->committing_block_holder = std::move(block_holder);
         return entry;
     };
 
@@ -2299,7 +2317,8 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                 /*range_filter_=*/nullptr,
                 /*storage_id_=*/getStorageID()
             ),
-            /*partitions_hint=*/std::nullopt);
+            /*partitions_hint=*/std::nullopt,
+            only_tier_rollup);
 
         if (!select_result.has_value())
             return std::unexpected(std::move(select_result.error()));
@@ -2425,7 +2444,8 @@ bool StorageMergeTree::merge(
     const MergeTreeTransactionPtr & txn,
     const ThreadGroupPtr & query_thread_group,
     PreformattedMessage & out_disable_reason,
-    bool optimize_skip_merged_partitions)
+    bool optimize_skip_merged_partitions,
+    bool only_tier_rollup)
 {
     auto table_lock_holder = lockForShare(RWLockImpl::NO_QUERY, (*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
     StorageMetadataPtr metadata_snapshot;  // assigned under the lock below; used later when constructing the merge task
@@ -2479,7 +2499,8 @@ bool StorageMergeTree::merge(
                 lock,
                 txn,
                 optimize_skip_merged_partitions,
-                release_slot_before_wait);
+                release_slot_before_wait,
+                only_tier_rollup);
         }();
 
         if (!merge_select_result.has_value())
@@ -3547,6 +3568,54 @@ bool StorageMergeTree::optimize(
             }
         }
 
+        if (!(*getSettings())[MergeTreeSetting::partition_tier_rollup_policy].value.empty())
+        {
+            bool did_tier_merge = false;
+            PreformattedMessage tier_reason;
+            while (merge(
+                false,
+                {},
+                false,
+                deduplicate,
+                deduplicate_by_columns,
+                cleanup,
+                txn,
+                query_thread_group,
+                tier_reason,
+                /*optimize_skip_merged_partitions=*/true,
+                /*only_tier_rollup=*/true))
+            {
+                did_tier_merge = true;
+            }
+
+            if (did_tier_merge)
+            {
+                failure_reason.reset();
+                DataPartsVector post_tier_parts = getVisibleDataPartsVector(local_context);
+                std::unordered_set<String> post_partition_ids;
+                for (const DataPartPtr & part : post_tier_parts)
+                {
+                    if (!part->isEmpty())
+                        post_partition_ids.emplace(part->info.getPartitionId());
+                }
+                for (const String & pid : post_partition_ids)
+                {
+                    PreformattedMessage post_reason;
+                    merge(
+                        true,
+                        pid,
+                        true,
+                        deduplicate,
+                        deduplicate_by_columns,
+                        cleanup,
+                        txn,
+                        query_thread_group,
+                        post_reason,
+                        /*optimize_skip_merged_partitions=*/true);
+                }
+            }
+        }
+
         if (failure_reason)
         {
             constexpr auto message = "Cannot OPTIMIZE table: {}";
@@ -3807,6 +3876,42 @@ static std::pair<StorageMergeTree::MutableDataPartsVector, std::vector<scope_gua
         data_parts.second.emplace_back(std::move(tmp_dir_holder));
     }
     return data_parts;
+}
+
+void StorageMergeTree::commitCrossPartitionMergedPart(
+    MutableDataPartPtr & new_part,
+    const DataPartsVector & src_parts,
+    const MergeTreeTransactionPtr & txn,
+    Transaction & out_transaction)
+{
+    if (transactions_enabled.load(std::memory_order_relaxed) && !txn)
+        throw Exception(ErrorCodes::ABORTED,
+            "Cancelling cross-partition merge, because it was done without starting transaction, "
+            "but transactions were enabled for this table");
+
+    auto future_empty_parts = initCoverageWithNewEmptyParts(src_parts);
+    auto [empty_covering_parts, _] = createEmptyDataParts(*this, future_empty_parts, txn);
+
+    bool parts_renamed = false;
+    try
+    {
+        auto parts_lock = lockParts();
+        renameTempPartAndReplaceUnlocked(new_part, out_transaction, parts_lock, /*rename_in_transaction=*/true);
+        for (auto & empty_part : empty_covering_parts)
+            renameTempPartAndReplaceUnlocked(empty_part, parts_lock, out_transaction, /*rename_in_transaction=*/true);
+
+        parts_renamed = true;
+        out_transaction.renameParts();
+        out_transaction.commit(parts_lock);
+    }
+    catch (...)
+    {
+        if (parts_renamed)
+            removeRolledBackEmptyPartsAndRethrow(empty_covering_parts, out_transaction);
+        throw;
+    }
+
+    clearEmptyParts();
 }
 
 

@@ -37,6 +37,7 @@ struct TimeSeriesColumnNames
     /// in the "tags" table). The "samples" table of a table with buckets of samples contains the time range of each row.
     static constexpr const char * MinTime = "min_time";
     static constexpr const char * MaxTime = "max_time";
+    static constexpr const char * Tier = "_tier";
 
     /// The "metric families" table contains general information (metadata) about metric families:
     static constexpr const char * MetricFamily = "metric_family";

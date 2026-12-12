@@ -52,6 +52,7 @@ String ReplicatedMergeTreeLogEntryData::typeToString(Type type)
         case ReplicatedMergeTreeLogEntryData::SYNC_PINNED_PART_UUIDS: return "SYNC_PINNED_PART_UUIDS";
         case ReplicatedMergeTreeLogEntryData::CLONE_PART_FROM_SHARD:  return "CLONE_PART_FROM_SHARD";
         case ReplicatedMergeTreeLogEntryData::DROP_PART:  return "DROP_PART";
+        case ReplicatedMergeTreeLogEntryData::COALESCE_PARTITIONS: return "COALESCE_PARTITIONS";
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown log entry type: {}", DB::toString<int>(type));
     }
@@ -92,6 +93,20 @@ void ReplicatedMergeTreeLogEntryData::writeText(WriteBuffer & out) const
             out << "clone_part_from_shard\n"
                 << new_part_name << "\n"
                 << "source_shard: " << source_shard;
+            break;
+
+        case COALESCE_PARTITIONS:
+            out << "coalesce_partitions\n";
+            for (const String & s : source_parts)
+                out << s << '\n';
+            out << "into\n" << new_part_name
+                << "\ntarget_tier: " << static_cast<UInt64>(target_tier)
+                << "\ntier_column: " << escape << target_tier_column_name
+                << "\ndeduplicate: " << deduplicate;
+            if (new_part_uuid != UUIDHelpers::Nil)
+                out << "\ninto_uuid: " << new_part_uuid;
+            if (bypass_min_unreserved_space)
+                out << "\nbypass_min_unreserved_space: " << bypass_min_unreserved_space;
             break;
 
         case ATTACH_PART:
@@ -419,6 +434,35 @@ void ReplicatedMergeTreeLogEntryData::readText(ReadBuffer & in, MergeTreeDataFor
         in >> new_part_name;
         in >> "\nsource_shard: " >> source_shard;
     }
+    else if (type_str == "coalesce_partitions")
+    {
+        type = COALESCE_PARTITIONS;
+        while (true)
+        {
+            String s;
+            in >> s >> "\n";
+            if (s == "into")
+                break;
+            source_parts.push_back(s);
+        }
+        UInt64 tier_u64 = 0;
+        in >> new_part_name
+           >> "\ntarget_tier: " >> tier_u64
+           >> "\ntier_column: " >> escape >> target_tier_column_name
+           >> "\ndeduplicate: " >> deduplicate;
+        target_tier = static_cast<UInt8>(tier_u64);
+
+        while (!trailing_newline_found)
+        {
+            in >> "\n";
+            if (checkString("into_uuid: ", in))
+                in >> new_part_uuid;
+            else if (checkString("bypass_min_unreserved_space: ", in))
+                in >> bypass_min_unreserved_space;
+            else
+                trailing_newline_found = true;
+        }
+    }
 
     if (!trailing_newline_found)
         in >> "\n";
@@ -586,6 +630,20 @@ Strings ReplicatedMergeTreeLogEntryData::getVirtualPartNames(MergeTreeDataFormat
     /// Doesn't produce any part by itself.
     if (type == CLONE_PART_FROM_SHARD)
         return {};
+
+    if (type == COALESCE_PARTITIONS)
+    {
+        Strings res;
+        res.reserve(1 + source_parts.size());
+        res.push_back(new_part_name);
+        for (const auto & src_name : source_parts)
+        {
+            auto src_info = MergeTreePartInfo::fromPartName(src_name, format_version);
+            src_info.level += 1;
+            res.push_back(src_info.getPartNameAndCheckFormat(format_version));
+        }
+        return res;
+    }
 
     return {new_part_name};
 }
