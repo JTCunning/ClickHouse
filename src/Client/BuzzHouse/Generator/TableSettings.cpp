@@ -561,18 +561,6 @@ static std::unordered_map<String, CHSetting> mergeTreeTableSettings = {
          false)},
     {"part_moves_between_shards_delay_seconds", highRangeSetting},
     {"part_moves_between_shards_enable", highRangeSetting},
-    {"partition_tier_rollup_policy",
-     CHSetting(
-         [](RandomGenerator & rg, FuzzConfig &)
-         {
-             static const DB::Strings choices = {
-                 "''",
-                 "'6h:3h:64:65536,4d:1d:64:65536,inf:1mo:256:262144'",
-                 "'24h:1h:128:131072,7d:1d:256:262144,inf:1mo:512:524288'"};
-             return rg.pickRandomly(choices);
-         },
-         {},
-         false)},
     {"parts_to_delay_insert", highRangeSetting},
     {"parts_to_throw_insert", highRangeSetting},
     {"patch_parts_version",

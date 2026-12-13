@@ -2218,6 +2218,9 @@ protected:
 
     void checkPartitionKeyAndInitMinMax(const StorageInMemoryMetadata & new_metadata);
 
+    /// Throws if `partition_tier_rollup_policy` is set and the partition key is not `(<tier column>, <window>)`.
+    static void checkPartitionTierRollupPolicy(const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings);
+
     void checkTTLExpressions(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata & old_metadata) const;
 
     void checkStoragePolicy(const StoragePolicyPtr & new_storage_policy) const;

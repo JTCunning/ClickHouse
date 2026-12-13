@@ -1220,6 +1220,10 @@ MergeTreeData::MergeTreeData(
     }
     setProperties(metadata_, metadata_, !sanity_checks);
 
+    /// Not on attach, so that a stored table is still loaded.
+    if (sanity_checks)
+        checkPartitionTierRollupPolicy(metadata_, *settings);
+
     /// NOTE: using the same columns list as is read when performing actual merges.
     merging_params.check(*settings, metadata_, sanity_checks);
 
@@ -2417,6 +2421,26 @@ void MergeTreeData::checkPartitionKeyAndInitMinMax(const StorageInMemoryMetadata
             ++i;
         }
     }
+}
+
+void MergeTreeData::checkPartitionTierRollupPolicy(const StorageInMemoryMetadata & metadata, const MergeTreeSettings & settings)
+{
+    const String & spec = settings[MergeTreeSetting::partition_tier_rollup_policy].value;
+    if (spec.empty())
+        return;
+
+    /// A roll-up moves the rows of the partition `(tier, window)` into the partition `(tier + 1, window / 100)` and sets
+    /// their tier column to `tier + 1`. Under any other partition key the rows would end up in a partition that their key
+    /// does not give, and the queries that prune partitions would skip them.
+    const auto policy = PartitionTierRollupPolicy::parse(spec);
+    const auto & key_expressions = metadata.getPartitionKey().expression_list_ast->children;
+    const auto * tier_identifier = key_expressions.size() == 2 ? key_expressions[0]->as<ASTIdentifier>() : nullptr;
+    const auto tier_column = metadata.getColumns().tryGetPhysical(policy.tier_column_name);
+    if (!tier_identifier || tier_identifier->name() != policy.tier_column_name || !tier_column || !isUInt8(tier_column->type))
+        throw Exception(
+            ErrorCodes::INVALID_SETTING_VALUE,
+            "Setting `partition_tier_rollup_policy` requires the partition key `({}, <window>)`, where `{}` is a column of type UInt8",
+            policy.tier_column_name, policy.tier_column_name);
 }
 
 
@@ -7824,6 +7848,12 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     }
 
     const bool is_secondary_replay = isSecondaryDDLReplay(local_context);
+
+    /// Only a changed policy is checked, so a table stored with an unsuitable one can still be altered otherwise.
+    if (!is_secondary_replay
+        && (*alter_effective_settings)[MergeTreeSetting::partition_tier_rollup_policy].value
+            != (*settings_from_storage)[MergeTreeSetting::partition_tier_rollup_policy].value)
+        checkPartitionTierRollupPolicy(new_metadata, *alter_effective_settings);
 
     /// Lightweight updates identify rows by (`_block_number`, `_block_offset`), and the existing parts keep the columns
     /// they were written with, whatever the settings become later. For example, parts merged with only

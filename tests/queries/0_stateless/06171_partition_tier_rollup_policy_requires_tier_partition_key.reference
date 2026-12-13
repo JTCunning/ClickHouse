@@ -1,0 +1,2 @@
+regions	0
+tiered	partition_tier_rollup_policy = \'1h:3h,36501d:1d,inf:1mo\'
