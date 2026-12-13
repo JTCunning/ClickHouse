@@ -2241,7 +2241,11 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                         "because an earlier pending mutation is not materialized by the merge", future_part->name),
                 });
 
-            if (*mutation_version > future_part->part_info.mutation)
+            /// The result of a cross-partition merge gets its block number only in `construct_merge_select_entry`.
+            const Int64 result_data_version = future_part->target_partition.has_value()
+                ? future_part->part_info.mutation
+                : future_part->part_info.getDataVersion();
+            if (*mutation_version > result_data_version)
                 future_part->raiseMutationVersion(*mutation_version);
         }
 
