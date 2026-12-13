@@ -27,6 +27,19 @@ struct SelectMergeFailure
     PreformattedMessage explanation = {};
 };
 
+/// What `MergeTreeDataMergerMutator::selectPartsToMerge` selects in a table with `partition_tier_rollup_policy`,
+/// where a roll-up merges the parts of expired partitions of a tier into the partition of the next tier.
+enum class TierRollupSelection : uint8_t
+{
+    /// A regular merge, or a roll-up as in `OnlyRollup` if there is no regular merge to do.
+    AfterRegularMerges,
+    /// Only a roll-up, as a background merge does it: until the last day of a month expired, the days of the month
+    /// are rolled up into it only in batches of several days.
+    OnlyRollup,
+    /// Only a roll-up, also of a single expired day of a month (OPTIMIZE ... FINAL).
+    OnlyRollupForced,
+};
+
 /** Can select parts for background processes and do them.
  * Currently helps with merges, mutations and moves
  */
@@ -74,7 +87,7 @@ public:
         const MergePredicatePtr & merge_predicate,
         const MergeSelectorApplier & selector,
         const std::optional<PartitionIdsHint> & partitions_hint,
-        bool only_tier_rollup = false);
+        TierRollupSelection tier_rollup = TierRollupSelection::AfterRegularMerges);
 
     /** Select all the parts in the specified partition for merge, if possible.
       * force_full_partition_merge - choose to merge even a single part - that is, allow to merge one part "with itself",

@@ -2162,7 +2162,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
     const MergeTreeTransactionPtr & txn,
     bool optimize_skip_merged_partitions,
     const std::function<void()> & on_wait_for_running_merges,
-    bool only_tier_rollup)
+    TierRollupSelection tier_rollup)
 {
     /// Merges are disabled for UNIQUE KEY tables: a background merge can outdate
     /// a DELETE's target part between part-resolution and marker publish (the
@@ -2322,7 +2322,7 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                 /*storage_id_=*/getStorageID()
             ),
             /*partitions_hint=*/std::nullopt,
-            only_tier_rollup);
+            tier_rollup);
 
         if (!select_result.has_value())
             return std::unexpected(std::move(select_result.error()));
@@ -2449,7 +2449,7 @@ bool StorageMergeTree::merge(
     const ThreadGroupPtr & query_thread_group,
     PreformattedMessage & out_disable_reason,
     bool optimize_skip_merged_partitions,
-    bool only_tier_rollup)
+    TierRollupSelection tier_rollup)
 {
     auto table_lock_holder = lockForShare(RWLockImpl::NO_QUERY, (*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
     StorageMetadataPtr metadata_snapshot;  // assigned under the lock below; used later when constructing the merge task
@@ -2504,7 +2504,7 @@ bool StorageMergeTree::merge(
                 txn,
                 optimize_skip_merged_partitions,
                 release_slot_before_wait,
-                only_tier_rollup);
+                tier_rollup);
         }();
 
         if (!merge_select_result.has_value())
@@ -3587,7 +3587,7 @@ bool StorageMergeTree::optimize(
                 query_thread_group,
                 tier_reason,
                 /*optimize_skip_merged_partitions=*/true,
-                /*only_tier_rollup=*/true))
+                TierRollupSelection::OnlyRollupForced))
             {
                 did_tier_merge = true;
             }

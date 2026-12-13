@@ -250,7 +250,7 @@ private:
             const ThreadGroupPtr & query_thread_group,
             PreformattedMessage & out_disable_reason,
             bool optimize_skip_merged_partitions = false,
-            bool only_tier_rollup = false);
+            TierRollupSelection tier_rollup = TierRollupSelection::AfterRegularMerges);
 
     /// Returns the parts that the new empty parts covered, i.e. the parts this call removed.
     DataPartsVector renameAndCommitEmptyParts(MutableDataPartsVector & new_parts, Transaction & transaction, bool remove_covered_parts_immediately);
@@ -316,7 +316,7 @@ private:
         const MergeTreeTransactionPtr & txn,
         bool optimize_skip_merged_partitions = false,
         const std::function<void()> & on_wait_for_running_merges = {},
-        bool only_tier_rollup = false);
+        TierRollupSelection tier_rollup = TierRollupSelection::AfterRegularMerges);
 
     MergeMutateSelectedEntryPtr selectPartsToMutate(
         const StorageMetadataPtr & metadata_snapshot, PreformattedMessage & disable_reason,

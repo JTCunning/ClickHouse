@@ -5001,20 +5001,46 @@ void StorageReplicatedMergeTree::mergeSelectingTask()
                 merge_predicate = queue.getMergePredicate(zookeeper, partitions_to_merge_in);
         }
 
+        /// `partitions_to_merge_in` has only the partitions with a regular merge to do, and a roll-up of expired partitions
+        /// (`partition_tier_rollup_policy`) needs none, so it is looked for in all partitions when no regular merge is selected.
+        const bool can_assign_tier_rollup = max_source_parts_bytes_for_merge > 0
+            && !(*storage_settings_ptr)[MergeTreeSetting::partition_tier_rollup_policy].value.empty();
+
         PreformattedMessage out_reason;
-        if (can_assign_merge)
+        if (can_assign_merge || can_assign_tier_rollup)
         {
-            auto select_merge_result = merger_mutator.selectPartsToMerge(
-                std::make_shared<ReplicatedMergeTreePartsCollector>(*this, merge_predicate),
-                merge_predicate,
-                MergeSelectorApplier(
-                    /*merge_constraints=*/{{max_source_parts_bytes_for_merge, max_result_part_rows, max_parts_to_merge_for_memory}},
-                    /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
-                    /*aggressive_=*/false,
-                    /*range_filter_=*/nullptr,
-                    /*storage_id_=*/getStorageID()
-                ),
-                partitions_to_merge_in);
+            std::expected<MergeSelectorChoices, SelectMergeFailure> select_merge_result = std::unexpected(SelectMergeFailure{});
+            if (can_assign_merge)
+            {
+                select_merge_result = merger_mutator.selectPartsToMerge(
+                    std::make_shared<ReplicatedMergeTreePartsCollector>(*this, merge_predicate),
+                    merge_predicate,
+                    MergeSelectorApplier(
+                        /*merge_constraints=*/{{max_source_parts_bytes_for_merge, max_result_part_rows, max_parts_to_merge_for_memory}},
+                        /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
+                        /*aggressive_=*/false,
+                        /*range_filter_=*/nullptr,
+                        /*storage_id_=*/getStorageID()
+                    ),
+                    partitions_to_merge_in);
+            }
+
+            if (!select_merge_result.has_value() && can_assign_tier_rollup)
+            {
+                merge_predicate = queue.getMergePredicate(zookeeper, getAllPartitionIds());
+                select_merge_result = merger_mutator.selectPartsToMerge(
+                    std::make_shared<ReplicatedMergeTreePartsCollector>(*this, merge_predicate),
+                    merge_predicate,
+                    MergeSelectorApplier(
+                        /*merge_constraints=*/{{max_source_parts_bytes_for_merge, max_result_part_rows, max_parts_to_merge_for_memory}},
+                        /*merge_with_ttl_allowed=*/merge_with_ttl_allowed,
+                        /*aggressive_=*/false,
+                        /*range_filter_=*/nullptr,
+                        /*storage_id_=*/getStorageID()
+                    ),
+                    /*partitions_hint=*/std::nullopt,
+                    TierRollupSelection::OnlyRollup);
+            }
 
             if (select_merge_result.has_value())
             {
@@ -7145,7 +7171,7 @@ bool StorageReplicatedMergeTree::optimize(
     }
 
     bool suppress_noop_throw = false;
-    bool only_tier_rollup_mode = false;
+    TierRollupSelection tier_rollup = TierRollupSelection::AfterRegularMerges;
     auto handle_noop = [&]<typename... Args>(FormatStringHelper<Args...> fmt_string, Args && ...args)
     {
         PreformattedMessage message = fmt_string.format(std::forward<Args>(args)...);
@@ -7209,12 +7235,12 @@ bool StorageReplicatedMergeTree::optimize(
                         MergeSelectorApplier(
                             /*merge_constraints=*/{{max_source_parts_bytes_for_merge, max_result_part_rows, max_parts_to_merge_for_memory}},
                             /*merge_with_ttl_allowed=*/false,
-                            /*aggressive=*/!only_tier_rollup_mode,
+                            /*aggressive=*/tier_rollup == TierRollupSelection::AfterRegularMerges,
                             /*range_filter_=*/nullptr,
                             /*storage_id_=*/getStorageID()
                         ),
                         /*partitions_hint=*/std::nullopt,
-                        only_tier_rollup_mode);
+                        tier_rollup);
                 }
                 else
                 {
@@ -7372,7 +7398,7 @@ bool StorageReplicatedMergeTree::optimize(
     if (!partition && final && !(*getSettings())[MergeTreeSetting::partition_tier_rollup_policy].value.empty())
     {
         suppress_noop_throw = true;
-        only_tier_rollup_mode = true;
+        tier_rollup = TierRollupSelection::OnlyRollupForced;
         bool did_tier_merge = false;
         while (true)
         {
@@ -7396,24 +7422,25 @@ bool StorageReplicatedMergeTree::optimize(
                 waitForLogEntryToBeProcessedIfNecessary(merge_entry, query_context, watch_events);
         }
 
-        if (did_tier_merge)
+        /// Each roll-up into a partition adds a part to it, also the roll-ups that the background did meanwhile.
+        tier_rollup = TierRollupSelection::AfterRegularMerges;
+        merge_entries.clear();
+        auto post_lock = lockForShare(query_context->getCurrentQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
+        DataPartsVector post_parts = getVisibleDataPartsVector(query_context);
+        std::unordered_map<String, size_t> post_parts_by_partition;
+        for (const DataPartPtr & part : post_parts)
         {
-            only_tier_rollup_mode = false;
-            merge_entries.clear();
-            auto post_lock = lockForShare(query_context->getCurrentQueryId(), query_context->getSettingsRef()[Setting::lock_acquire_timeout]);
-            DataPartsVector post_parts = getVisibleDataPartsVector(query_context);
-            std::unordered_set<String> post_pids;
-            for (const DataPartPtr & part : post_parts)
-            {
-                if (!part->isEmpty())
-                    post_pids.emplace(part->info.getPartitionId());
-            }
-            for (const String & pid : post_pids)
-                try_assign_merge(pid);
-            post_lock.reset();
-            for (auto & merge_entry : merge_entries)
-                waitForLogEntryToBeProcessedIfNecessary(merge_entry, query_context, watch_events);
+            if (!part->isEmpty())
+                ++post_parts_by_partition[part->info.getPartitionId()];
         }
+        for (const auto & [pid, parts_count] : post_parts_by_partition)
+        {
+            if (did_tier_merge || parts_count > 1)
+                try_assign_merge(pid);
+        }
+        post_lock.reset();
+        for (auto & merge_entry : merge_entries)
+            waitForLogEntryToBeProcessedIfNecessary(merge_entry, query_context, watch_events);
     }
 
     return assigned;

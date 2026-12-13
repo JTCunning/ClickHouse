@@ -343,7 +343,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     const MergePredicatePtr & merge_predicate,
     const MergeSelectorApplier & selector,
     const std::optional<PartitionIdsHint> & partitions_hint,
-    bool only_tier_rollup)
+    TierRollupSelection tier_rollup)
 {
     const auto context = data.getContext();
     const auto settings = data.getSettings();
@@ -372,7 +372,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
     }
 
     const auto & partitions_stats = collected.partitions_stats;
-    if (!only_tier_rollup)
+    if (tier_rollup == TierRollupSelection::AfterRegularMerges)
     {
         auto merge_choices = chooseMergesFrom(
             selector, *merge_predicate,
@@ -464,7 +464,7 @@ std::expected<MergeSelectorChoices, SelectMergeFailure> MergeTreeDataMergerMutat
                     continue;
                 if (constraint.max_size_bytes && group.total_size > constraint.max_size_bytes)
                     continue;
-                if (!only_tier_rollup
+                if (tier_rollup != TierRollupSelection::OnlyRollupForced
                     && group.src_tier == 1
                     && group.distinct_windows.size() < min_daily_windows_per_monthly_batch
                     && !policy->isParentMonthClosed(group.parent_window_id, current_time))
