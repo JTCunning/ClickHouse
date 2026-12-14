@@ -15,10 +15,9 @@ DROP TABLE IF EXISTS ts_lc;
 DROP TABLE IF EXISTS ts_plain;
 DROP TABLE IF EXISTS ts_custom_gen;
 
--- The dictionary-encoded layout is the default id type now.
-CREATE TABLE ts_lc ENGINE = TimeSeries;
+CREATE TABLE ts_lc ENGINE = TimeSeries TAGS INNER COLUMNS (id Tuple(UInt64, LowCardinality(UUID)));
 
-SELECT '-- the default id type is dictionary-encoded';
+SELECT '-- the declared LowCardinality id type is kept';
 
 SELECT type FROM system.columns
 WHERE database = currentDatabase() AND table LIKE '.inner_id.tags.%' AND name = 'id';
@@ -55,9 +54,14 @@ SELECT '-- prometheus query evaluation over the dictionary-encoded ids';
 SELECT tags, round(value, 6) FROM prometheusQuery(ts_lc, 'foo', 250) ORDER BY ALL;
 SELECT tags, round(value, 6) FROM prometheusQuery(ts_lc, 'sum by (env) (rate(foo[5m]))', 400) ORDER BY ALL;
 
-SELECT '-- the same queries over the plain layout return the same results';
+SELECT '-- the same queries over the default plain layout return the same results';
 
-CREATE TABLE ts_plain ENGINE = TimeSeries TAGS INNER COLUMNS (id Tuple(UInt64, UUID));
+CREATE TABLE ts_plain ENGINE = TimeSeries;
+
+SELECT type, default_expression FROM system.columns
+WHERE database = currentDatabase()
+  AND table = concat('.inner_id.tags.', (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'ts_plain'))
+  AND name = 'id';
 
 INSERT INTO ts_plain (metric_name, tags, samples) VALUES
     ('foo', map('env', 'prod'), [(toDateTime64(100, 3), 1.), (toDateTime64(200, 3), 2.), (toDateTime64(300, 3), 3.)]),

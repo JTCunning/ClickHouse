@@ -180,8 +180,8 @@ namespace
     }
 
     /// The generated columns and engines of the inner tables of a table with the default settings.
-    const String DEFAULT_ID_TYPE = "Tuple(UInt64, LowCardinality(UUID))";
-    const String DEFAULT_ID_GENERATOR = "tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags))))";
+    const String DEFAULT_ID_TYPE = "Tuple(UInt64, UUID)";
+    const String DEFAULT_ID_GENERATOR = "tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))";
     const String DEFAULT_SAMPLES_TYPE = "SimpleAggregateFunction(timeSeriesGroupArray, Array(Tuple(timestamp DateTime64(3), value Float64)))";
 
     /// The array of histogram samples for the specified type of `timestamp`: the type of the outer `histograms` column.
