@@ -503,7 +503,7 @@ namespace
             types.value_type = make_intrusive<DataTypeFloat64>();
         if (!types.id_type)
             types.id_type = make_intrusive<DataTypeTuple>(
-                DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUUID>())});
+                DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUUID>()});
         /// Validate types.
         {
             WhichDataType ts_which{*types.timestamp_type};

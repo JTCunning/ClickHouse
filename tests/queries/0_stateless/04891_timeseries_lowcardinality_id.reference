@@ -1,4 +1,4 @@
--- the default id type is dictionary-encoded
+-- the declared LowCardinality id type is kept
 Tuple(UInt64, LowCardinality(UUID))
 -- the default id generator dictionary-encodes the tags hash
 tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags))))
@@ -27,7 +27,8 @@ Tuple(UInt64, LowCardinality(UUID))
 {'__name__':'foo','env':'prod'}	2
 {'env':'dev'}	0.066667
 {'env':'prod'}	0.01
--- the same queries over the plain layout return the same results
+-- the same queries over the default plain layout return the same results
+Tuple(UInt64, UUID)	tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(tags)))
 {'__name__':'foo'}	5
 {'__name__':'foo','env':'dev'}	20
 {'__name__':'foo','env':'prod'}	2
