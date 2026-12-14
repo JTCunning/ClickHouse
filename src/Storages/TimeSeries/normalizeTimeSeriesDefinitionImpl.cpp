@@ -503,9 +503,10 @@ namespace
             types.value_type = make_intrusive<DataTypeFloat64>();
         if (!types.id_type)
         {
-            /// The hash of the tags is unique to a time series, so a dictionary of it costs CPU on every insert and merge
-            /// and saves no space. The earlier versions keep their default: a table of such a version is created the way
-            /// that version does it, and its stored definition can omit the type (an external tags table created before
+            /// The hash of the tags is unique to a time series, so building a dictionary of it costs CPU on every insert
+            /// and merge while the compressed column is about as large as a plain one. The earlier versions keep their default:
+            /// a table of such a version is created the way that version does it, and some definitions don't record the type
+            /// (the `ENGINE = TimeSeries` clause of a materialized view, an external tags table created before
             /// MIN_WITH_ID_TYPE_SETTING).
             DataTypePtr tags_hash_type = make_intrusive<DataTypeUUID>();
             if (getTimeSeriesVersion(create_query) < TimeSeriesVersion::MIN_WITH_PLAIN_UUID_ID)

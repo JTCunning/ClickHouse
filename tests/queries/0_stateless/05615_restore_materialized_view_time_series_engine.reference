@@ -1,3 +1,4 @@
 100	1
 MaterializedView
 100	1
+Tuple(UInt64, LowCardinality(UUID))

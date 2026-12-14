@@ -60,8 +60,9 @@ namespace DB
 ///       `bucket`, the setting `tags_bucket_step_seconds`). An inner "tags" table is partitioned by the month of `bucket`
 ///       (the setting `tags_partition_by`) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time
 ///       with the `bucket` column, so there is no "time ranges" target table and no `store_time_ranges` setting.
-///       New tables get the `id` type `Tuple(UInt64, UUID)` by default; the earlier versions default to
-///       `Tuple(UInt64, LowCardinality(UUID))`.
+///  14 - The default type of the `id` column is `Tuple(UInt64, UUID)`: the hash of the tags is stored as a plain `UUID`.
+///       The earlier versions default to `Tuple(UInt64, LowCardinality(UUID))`. A definition of an inner table records
+///       the type, but the `ENGINE = TimeSeries` clause of a materialized view doesn't, so the default is bound to the version.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -132,13 +133,13 @@ namespace TimeSeriesVersion
 
     /// The first version whose new tables get the `id` type `Tuple(UInt64, UUID)` by default (see the version history above).
     /// The earlier versions default to `Tuple(UInt64, LowCardinality(UUID))`.
-    constexpr UInt64 MIN_WITH_PLAIN_UUID_ID = 13;
+    constexpr UInt64 MIN_WITH_PLAIN_UUID_ID = 14;
 
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
     /// version-aware or bump MIN_SUPPORTED too.
-    constexpr UInt64 LATEST = 13;
+    constexpr UInt64 LATEST = 14;
 
     static_assert(MIN_WITH_ID_TYPE_SETTING <= LATEST);
     static_assert(MIN_WITH_SAMPLES_OUTER_COLUMN <= LATEST);

@@ -307,6 +307,24 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, DefaultDefinition)
     EXPECT_FALSE(definition.contains("TIME RANGES")) << definition;
 }
 
+TEST_F(NormalizeTimeSeriesDefinitionTest, PlainUUIDIdDefaultStartsAtItsVersion)
+{
+    /// The default `id` type is bound to the version: the `ENGINE = TimeSeries` clause of a materialized view records the version
+    /// but not the inner columns, so RESTORE generates them again from the version. The last version before MIN_WITH_PLAIN_UUID_ID
+    /// keeps the dictionary-encoded default in every inner table, and MIN_WITH_PLAIN_UUID_ID gets the plain one.
+    auto definition = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(TimeSeriesVersion::MIN_WITH_PLAIN_UUID_ID - 1));
+    EXPECT_EQ(extractInnerColumns(definition, "SAMPLES"), withEarlierDefaultId(DEFAULT_SAMPLES_COLUMNS));
+    EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), withEarlierDefaultId(DEFAULT_SAMPLES_COLUMNS));
+    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), withEarlierDefaultId(DEFAULT_TAGS_COLUMNS));
+
+    definition = normalizeNewTable(
+        "CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(TimeSeriesVersion::MIN_WITH_PLAIN_UUID_ID));
+    EXPECT_EQ(extractInnerColumns(definition, "SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
+    EXPECT_EQ(extractInnerColumns(definition, "RECENT SAMPLES"), DEFAULT_SAMPLES_COLUMNS);
+    EXPECT_EQ(extractInnerColumns(definition, "TAGS"), DEFAULT_TAGS_COLUMNS);
+}
+
 
 TEST_F(NormalizeTimeSeriesDefinitionTest, TimeRangesTarget)
 {

@@ -27,3 +27,12 @@ $CLIENT -q "RESTORE TABLE mv_ts FROM Disk('backups', '$BACKUP_NAME') FORMAT Null
 
 $CLIENT -q "SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 'mv_ts'"
 count_metric_families
+
+# The view records the version but not the inner columns, so a view of the last version before the plain `id` default
+# keeps the dictionary-encoded `id` after RESTORE.
+$CLIENT -q "DROP TABLE mv_ts SYNC"
+$CLIENT -q "CREATE MATERIALIZED VIEW mv_ts_v13 ENGINE = TimeSeries SETTINGS version = 13 AS SELECT 1 AS a"
+$CLIENT -q "BACKUP TABLE mv_ts_v13 TO Disk('backups', '${BACKUP_NAME}_v13') FORMAT Null"
+$CLIENT -q "DROP TABLE mv_ts_v13 SYNC"
+$CLIENT -q "RESTORE TABLE mv_ts_v13 FROM Disk('backups', '${BACKUP_NAME}_v13') FORMAT Null"
+$CLIENT -q "SELECT DISTINCT type FROM system.columns WHERE database = currentDatabase() AND table LIKE '.inner\_id.%' AND name = 'id'"
