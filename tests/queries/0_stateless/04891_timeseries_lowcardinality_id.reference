@@ -38,3 +38,5 @@ Tuple(UInt64, UUID)	tuple(sipHash64(metric_name), reinterpretAsUUID(sipHash128(t
 Tuple(UInt64, LowCardinality(UUID))
 1970-01-01 00:01:40.000	1
 1970-01-01 00:02:30.000	10
+-- a table pinned to a version before the plain default keeps the dictionary-encoded default
+Tuple(UInt64, LowCardinality(UUID))	tuple(sipHash64(metric_name), toLowCardinality(reinterpretAsUUID(sipHash128(tags))))

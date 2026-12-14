@@ -60,6 +60,8 @@ namespace DB
 ///       `bucket`, the setting `tags_bucket_step_seconds`). An inner "tags" table is partitioned by the month of `bucket`
 ///       (the setting `tags_partition_by`) and ordered by `(bucket, metric_name, id)`. The time series are filtered by time
 ///       with the `bucket` column, so there is no "time ranges" target table and no `store_time_ranges` setting.
+///       New tables get the `id` type `Tuple(UInt64, UUID)` by default; the earlier versions default to
+///       `Tuple(UInt64, LowCardinality(UUID))`.
 namespace TimeSeriesVersion
 {
     /// The minimum version which can be read with SELECT and whose creation can be replayed on another node.
@@ -128,6 +130,10 @@ namespace TimeSeriesVersion
     /// The earlier versions store one row per time series, and versions 8 to 12 can have the "time ranges" target table.
     constexpr UInt64 MIN_WITH_BUCKETED_TAGS = 13;
 
+    /// The first version whose new tables get the `id` type `Tuple(UInt64, UUID)` by default (see the version history above).
+    /// The earlier versions default to `Tuple(UInt64, LowCardinality(UUID))`.
+    constexpr UInt64 MIN_WITH_PLAIN_UUID_ID = 13;
+
     /// The latest version, new tables get it unless the CREATE query specifies another supported version.
     /// Bump it each time the schema of the target tables or the semantics of the stored data changes;
     /// every version in [MIN_SUPPORTED, LATEST] must stay supported, so either make the schema generation
@@ -147,6 +153,7 @@ namespace TimeSeriesVersion
     static_assert(MIN_WITH_BUCKETED_SAMPLES <= LATEST);
     static_assert((MIN_WITH_TIME_RANGES_TARGET <= MIN_WITH_BUCKETED_TAGS) && (MIN_WITH_BUCKETED_TAGS <= LATEST));
     static_assert((MIN_WITH_ID_TYPE_SETTING <= MIN_WITHOUT_ID_SETTINGS) && (MIN_WITHOUT_ID_SETTINGS <= LATEST));
+    static_assert(MIN_WITH_PLAIN_UUID_ID <= LATEST);
 
     static_assert(MIN_SUPPORTED <= LATEST);
     static_assert((MIN_SUPPORTED <= MIN_SUPPORTED_BY_PROMQL) && (MIN_SUPPORTED_BY_PROMQL <= LATEST));

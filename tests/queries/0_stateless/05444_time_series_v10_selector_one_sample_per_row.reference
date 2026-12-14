@@ -1,5 +1,5 @@
 -- timeSeriesSelector returns one sample per row
-id	Tuple(UInt64, UUID)					
+id	Tuple(UInt64, LowCardinality(UUID))					
 timestamp	DateTime64(3)					
 value	Float64					
 1970-01-01 00:02:40.000	2

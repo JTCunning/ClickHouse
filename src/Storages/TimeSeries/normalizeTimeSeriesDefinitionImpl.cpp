@@ -502,8 +502,16 @@ namespace
         if (!types.value_type)
             types.value_type = make_intrusive<DataTypeFloat64>();
         if (!types.id_type)
-            types.id_type = make_intrusive<DataTypeTuple>(
-                DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeUUID>()});
+        {
+            /// The hash of the tags is unique to a time series, so a dictionary of it costs CPU on every insert and merge
+            /// and saves no space. The earlier versions keep their default: a table of such a version is created the way
+            /// that version does it, and its stored definition can omit the type (an external tags table created before
+            /// MIN_WITH_ID_TYPE_SETTING).
+            DataTypePtr tags_hash_type = make_intrusive<DataTypeUUID>();
+            if (getTimeSeriesVersion(create_query) < TimeSeriesVersion::MIN_WITH_PLAIN_UUID_ID)
+                tags_hash_type = make_intrusive<DataTypeLowCardinality>(tags_hash_type);
+            types.id_type = make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeUInt64>(), std::move(tags_hash_type)});
+        }
         /// Validate types.
         {
             WhichDataType ts_which{*types.timestamp_type};

@@ -14,6 +14,7 @@ SET session_timezone = 'UTC';
 DROP TABLE IF EXISTS ts_lc;
 DROP TABLE IF EXISTS ts_plain;
 DROP TABLE IF EXISTS ts_custom_gen;
+DROP TABLE IF EXISTS ts_v12;
 
 CREATE TABLE ts_lc ENGINE = TimeSeries TAGS INNER COLUMNS (id Tuple(UInt64, LowCardinality(UUID)));
 
@@ -84,6 +85,16 @@ INSERT INTO ts_custom_gen (metric_name, tags, samples) VALUES
 SELECT toTypeName(id) FROM timeSeriesSelector(ts_custom_gen, 'foo', 0, 1000, 'samples') LIMIT 1;
 SELECT sample.1 AS timestamp, sample.2 AS value FROM (SELECT arrayJoin(samples) AS sample FROM timeSeriesSelector(ts_custom_gen, 'foo', 0, 1000, 'samples')) ORDER BY value, timestamp;
 
+SELECT '-- a table pinned to a version before the plain default keeps the dictionary-encoded default';
+
+CREATE TABLE ts_v12 ENGINE = TimeSeries SETTINGS version = 12;
+
+SELECT type, default_expression FROM system.columns
+WHERE database = currentDatabase()
+  AND table = concat('.inner_id.tags.', (SELECT toString(uuid) FROM system.tables WHERE database = currentDatabase() AND name = 'ts_v12'))
+  AND name = 'id';
+
 DROP TABLE ts_lc;
 DROP TABLE ts_plain;
 DROP TABLE ts_custom_gen;
+DROP TABLE ts_v12;
