@@ -598,26 +598,15 @@ ColumnPtr makeColumnForGroup(const VectorWithMemoryTracking<Group> & groups)
 ColumnPtr makeColumnForTagNamesAndValues(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
     size_t total_tags = 0;
-    size_t total_name_bytes = 0;
-    size_t total_value_bytes = 0;
     for (const auto & tags : tags_vector)
-    {
         total_tags += tags->size();
-        for (const auto & [tag_name, tag_value] : *tags)
-        {
-            total_name_bytes += tag_name.size();
-            total_value_bytes += tag_value.size();
-        }
-    }
 
     auto tag_names = ColumnString::create();
     auto tag_values = ColumnString::create();
     auto offsets = ColumnArray::ColumnOffsets::create();
 
     tag_names->reserve(total_tags);
-    tag_names->getChars().reserve(total_name_bytes);
     tag_values->reserve(total_tags);
-    tag_values->getChars().reserve(total_value_bytes);
     offsets->reserve(tags_vector.size());
 
     for (const auto & tags : tags_vector)

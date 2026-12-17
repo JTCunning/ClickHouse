@@ -86,21 +86,20 @@ RemoveTag::RemoveTag(const String & tag_to_remove_)
 TagNamesAndValuesPtr RemoveTag::operator()(const TagNamesAndValuesPtr & old_tags) const
 {
     size_t old_size = old_tags->size();
-    if (old_size == 0)
-        return old_tags;
+    size_t remove_pos = static_cast<size_t>(-1);
 
-    size_t remove_pos = 0;
-    if ((*old_tags)[0].first != tag_to_remove)
+    for (size_t i = 0; i != old_size; ++i)
     {
-        auto it = std::lower_bound(
-            old_tags->begin() + 1,
-            old_tags->end(),
-            tag_to_remove,
-            [](const std::pair<String, String> & tag, std::string_view name) { return tag.first < name; });
-        if (it == old_tags->end() || it->first != tag_to_remove)
-            return old_tags;
-        remove_pos = static_cast<size_t>(it - old_tags->begin());
+        const auto & tag_name = (*old_tags)[i].first;
+        if (tag_name == tag_to_remove)
+        {
+            remove_pos = i;
+            break;
+        }
     }
+
+    if (remove_pos == static_cast<size_t>(-1))
+        return old_tags;
 
     auto new_tags = std::make_shared<TagNamesAndValues>();
     new_tags->reserve(old_size - 1);
