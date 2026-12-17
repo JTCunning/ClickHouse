@@ -1,14 +1,19 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/Arena.h>
-#include <Common/HashTable/HashMap.h>
+#include <Common/CacheLine.h>
+#include <Common/HashTable/Hash.h>
 #include <Common/SharedMutex.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
 #include <Core/Types.h>
+#include <absl/container/flat_hash_map.h>
 #include <city.h>
+
+#include <array>
 
 
 namespace DB
@@ -195,10 +200,11 @@ private:
         bool operator()(const TagsKey & left, const TagsKey & right) const;
     };
 
-    /// Adds a group associated with a specified set of tags.
-    /// If there is such a group already the function returns it.
-    Group tryAddGroupUnlocked(const TagNamesAndValuesPtr & tags) TSA_REQUIRES(mutex);
-    Group tryAddGroupUnlocked(TagsKey && key) TSA_REQUIRES(mutex);
+    template <typename Key, typename Mapped, typename Hash = DefaultHash<Key>, typename Equal = std::equal_to<Key>>
+    using FlatMap = absl::flat_hash_map<Key, Mapped, Hash, Equal, AllocatorWithMemoryTracking<std::pair<const Key, Mapped>>>;
+
+    /// Resolves a pre-hashed `TagsKey` to its group, inserting it into the target shard if absent.
+    Group getOrAddGroupForKey(TagsKey && key);
 
     /// Hash for the keys of the typed identifier maps.
     struct IDMapHash
@@ -209,47 +215,44 @@ private:
         size_t operator()(const std::pair<UInt64, UInt128> & id) const { return CityHash_v1_0_2::Hash128to64({id.first, UInt128Hash{}(id.second)}); }
     };
 
-    /// A typed identifier map: the keys are the ids' native binary representation.
-    template <typename IDType>
-    struct IDMap
+    static constexpr size_t SHARD_BITS = 6;
+    static constexpr size_t NUM_SHARDS = 1ULL << SHARD_BITS;
+
+    static size_t shardIndex(UInt64 hash) { return static_cast<size_t>(hash >> (64 - SHARD_BITS)); }
+
+    struct alignas(CH_CACHE_LINE_SIZE) Shard
     {
-        HashMap<IDType, Group, IDMapHash> map;
+        mutable SharedMutex mutex;
+        Arena arena TSA_GUARDED_BY(mutex);
+        FlatMap<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
+        FlatMap<UInt64, Group, IDMapHash> id_map_uint64 TSA_GUARDED_BY(mutex);
+        FlatMap<UInt128, Group, IDMapHash> id_map_uint128 TSA_GUARDED_BY(mutex);
+        FlatMap<std::pair<UInt64, UInt64>, Group, IDMapHash> id_map_pair_uint64_uint64 TSA_GUARDED_BY(mutex);
+        FlatMap<std::pair<UInt64, UInt128>, Group, IDMapHash> id_map_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
+        FlatMap<std::string_view, Group, StringViewHash> generic_id_map TSA_GUARDED_BY(mutex);
+
+        template <typename IDType>
+        FlatMap<IDType, Group, IDMapHash> & getTypedIDMap() TSA_REQUIRES(mutex);
+
+        template <typename IDType>
+        const FlatMap<IDType, Group, IDMapHash> & getTypedIDMap() const TSA_REQUIRES_SHARED(mutex);
     };
 
-    /// The generic identifier map: the keys are the ids' serialized form, the key bytes are owned by `arena`.
-    struct GenericIDMap
-    {
-        using Map = HashMapWithSavedHash<std::string_view, Group>;
-        Arena arena;
-        Map map;
-    };
-
-    /// Returns the typed identifier map with the specified key type.
-    template <typename IDType>
-    IDMap<IDType> & getTypedIDMap() TSA_REQUIRES(mutex);
-    template <typename IDType>
-    const IDMap<IDType> & getTypedIDMap() const TSA_REQUIRES_SHARED(mutex);
-
-    /// Implementations of storeTags, getGroupByID, getTagsByID for identifier columns
+    /// Implementations of storeTags and getGroupByID for identifier columns
     /// matching one of the typed maps. `IDGetter` extracts the identifier for a specified row.
     template <typename IDGetter>
     void storeTagsTyped(const IDGetter & id_getter, const IColumn & id_data, const UInt8 * null_map,
-                        size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+                        const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
 
     template <typename IDGetter>
     void getGroupByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
 
-    template <typename IDGetter>
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows) const;
-
-    /// Implementations of storeTags, getGroupByID, getTagsByID for identifier columns
+    /// Implementations of storeTags and getGroupByID for identifier columns
     /// which don't match any of the typed maps.
     void storeTagsGeneric(const IColumn & id_data, const UInt8 * null_map,
-                          size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+                          const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
 
     void getGroupByIDGeneric(const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
-
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByIDGeneric(const IColumn & id_data, size_t num_rows) const;
 
     mutable SharedMutex mutex;
 
@@ -258,14 +261,7 @@ private:
     /// Sampling key (stable UInt64 hash of tags) for each group.
     VectorWithMemoryTracking<UInt64> sampling_keys TSA_GUARDED_BY(mutex);
 
-    std::unordered_map<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
-
-    /// Identifier maps: a typed map per common fixed-size id layout, and the generic map for other id types.
-    IDMap<UInt64> id_map_uint64 TSA_GUARDED_BY(mutex);
-    IDMap<UInt128> id_map_uint128 TSA_GUARDED_BY(mutex);
-    IDMap<std::pair<UInt64, UInt64>> id_map_pair_uint64_uint64 TSA_GUARDED_BY(mutex);
-    IDMap<std::pair<UInt64, UInt128>> id_map_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
-    GenericIDMap generic_id_map TSA_GUARDED_BY(mutex);
+    std::array<Shard, NUM_SHARDS> shards;
 };
 
 }

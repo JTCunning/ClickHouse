@@ -15,7 +15,6 @@
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/FieldVisitors.h>
-#include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
@@ -349,7 +348,7 @@ ContextTimeSeriesTagsCollector::TagsKey::TagsKey(TagNamesAndValuesPtr tags_)
 
 bool ContextTimeSeriesTagsCollector::Equal::operator()(const TagsKey & left, const TagsKey & right) const
 {
-    return *left.tags == *right.tags;
+    return left.hash == right.hash && *left.tags == *right.tags;
 }
 
 
@@ -357,7 +356,7 @@ ContextTimeSeriesTagsCollector::ContextTimeSeriesTagsCollector()
 {
     /// Group #0 is reserved for an empty set of tags.
     auto no_tags = std::make_shared<TagNamesAndValues>();
-    auto group = tryAddGroupUnlocked(no_tags);
+    auto group = getOrAddGroupForKey(TagsKey{std::move(no_tags)});
     chassert(group == getGroupForNoTags());
 }
 
@@ -365,20 +364,50 @@ ContextTimeSeriesTagsCollector::ContextTimeSeriesTagsCollector()
 ContextTimeSeriesTagsCollector::~ContextTimeSeriesTagsCollector() = default;
 
 
-Group ContextTimeSeriesTagsCollector::getGroupForTags(const TagNamesAndValuesPtr & tags)
+Group ContextTimeSeriesTagsCollector::getOrAddGroupForKey(TagsKey && key)
 {
-    TagsKey key{tags};
+    auto & shard = shards[shardIndex(key.hash)];
     {
-        SharedLockGuard lock{mutex};
-        auto it = groups_for_tags.find(key);
-        if (it != groups_for_tags.end())
+        SharedLockGuard lock{shard.mutex};
+        if (auto it = shard.groups_for_tags.find(key); it != shard.groups_for_tags.end())
             return it->second;
     }
 
+    std::lock_guard shard_lock{shard.mutex};
+    auto [it, inserted] = shard.groups_for_tags.try_emplace(std::move(key), INVALID_GROUP);
+    if (!inserted)
+        return it->second;
+
+    try
     {
-        std::lock_guard lock{mutex};
-        return tryAddGroupUnlocked(std::move(key));
+        std::lock_guard groups_lock{mutex};
+        Group group = groups.size();
+        groups.push_back(it->first.tags);
+        try
+        {
+            sampling_keys.push_back(it->first.hash);
+        }
+        catch (...)
+        {
+            groups.pop_back();
+            throw;
+        }
+        it->second = group;
+        return group;
     }
+    catch (...)
+    {
+        shard.groups_for_tags.erase(it);
+        throw;
+    }
+}
+
+
+Group ContextTimeSeriesTagsCollector::getGroupForTags(const TagNamesAndValuesPtr & tags)
+{
+    if (tags->empty())
+        return getGroupForNoTags();
+    return getOrAddGroupForKey(TagsKey{tags});
 }
 
 
@@ -386,60 +415,29 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
 {
     VectorWithMemoryTracking<Group> res;
     res.resize(tags_vector.size(), INVALID_GROUP);
-    size_t num_found = 0;
 
-    std::vector<TagsKey> keys;
-    keys.reserve(tags_vector.size());
-    for (const auto & tags : tags_vector)
-        keys.emplace_back(tags);
+    const TagNamesAndValues * prev_tags = nullptr;
+    Group prev_group = INVALID_GROUP;
 
+    for (size_t i = 0; i != tags_vector.size(); ++i)
     {
-        SharedLockGuard lock{mutex};
-        for (size_t i = 0; i != tags_vector.size(); ++i)
+        const auto & tags = tags_vector[i];
+        if (tags->empty())
         {
-            auto it = groups_for_tags.find(keys[i]);
-            if (it != groups_for_tags.end())
-            {
-                res[i] = it->second;
-                ++num_found;
-            }
+            res[i] = getGroupForNoTags();
+            continue;
         }
-    }
-
-    if (num_found != tags_vector.size())
-    {
-        std::lock_guard lock{mutex};
-        for (size_t i = 0; i != tags_vector.size(); ++i)
+        if (prev_tags && (tags.get() == prev_tags || *tags == *prev_tags))
         {
-            if (res[i] != INVALID_GROUP)
-                continue;
-            res[i] = tryAddGroupUnlocked(std::move(keys[i]));
-            if (++num_found == tags_vector.size())
-                break;
+            res[i] = prev_group;
+            continue;
         }
+        prev_group = getOrAddGroupForKey(TagsKey{tags});
+        prev_tags = tags.get();
+        res[i] = prev_group;
     }
 
     return res;
-}
-
-
-Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(TagsKey && key)
-{
-    UInt64 hash = key.hash;
-    TagNamesAndValuesPtr tags = key.tags;
-    auto [it, inserted] = groups_for_tags.try_emplace(std::move(key), groups.size());
-    if (inserted)
-    {
-        groups.push_back(std::move(tags));
-        sampling_keys.push_back(hash);
-    }
-    return it->second;
-}
-
-
-Group ContextTimeSeriesTagsCollector::tryAddGroupUnlocked(const TagNamesAndValuesPtr & tags)
-{
-    return tryAddGroupUnlocked(TagsKey{tags});
 }
 
 
@@ -564,7 +562,8 @@ void ContextTimeSeriesTagsCollector::extractTag(
 
 
 template <typename IDType>
-ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::getTypedIDMap()
+ContextTimeSeriesTagsCollector::FlatMap<IDType, Group, ContextTimeSeriesTagsCollector::IDMapHash> &
+ContextTimeSeriesTagsCollector::Shard::getTypedIDMap()
 {
     if constexpr (std::is_same_v<IDType, UInt64>)
         return id_map_uint64;
@@ -581,7 +580,8 @@ ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::
 
 
 template <typename IDType>
-const ContextTimeSeriesTagsCollector::IDMap<IDType> & ContextTimeSeriesTagsCollector::getTypedIDMap() const
+const ContextTimeSeriesTagsCollector::FlatMap<IDType, Group, ContextTimeSeriesTagsCollector::IDMapHash> &
+ContextTimeSeriesTagsCollector::Shard::getTypedIDMap() const
 {
     if constexpr (std::is_same_v<IDType, UInt64>)
         return id_map_uint64;
@@ -614,7 +614,7 @@ void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, cons
 
     bool dispatched = dispatchIDType(*unwrapped.data, [&](const auto & id_getter)
     {
-        storeTagsTyped(id_getter, *unwrapped.data, null_map_data, num_rows_to_store, tags_vector);
+        storeTagsTyped(id_getter, *unwrapped.data, null_map_data, tags_vector);
     });
     if (dispatched)
         return;
@@ -623,14 +623,14 @@ void ContextTimeSeriesTagsCollector::storeTags(const ColumnPtr & id_column, cons
     {
         dispatched = dispatchIDType(*materialized, [&](const auto & id_getter)
         {
-            storeTagsTyped(id_getter, *materialized, null_map_data, num_rows_to_store, tags_vector);
+            storeTagsTyped(id_getter, *materialized, null_map_data, tags_vector);
         });
         if (!dispatched)
-            storeTagsGeneric(*materialized, null_map_data, num_rows_to_store, tags_vector);
+            storeTagsGeneric(*materialized, null_map_data, tags_vector);
         return;
     }
 
-    storeTagsGeneric(*unwrapped.data, null_map_data, num_rows_to_store, tags_vector);
+    storeTagsGeneric(*unwrapped.data, null_map_data, tags_vector);
 }
 
 
@@ -639,65 +639,64 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
     const IDGetter & id_getter,
     const IColumn & id_data,
     const UInt8 * null_map,
-    size_t num_rows_to_store,
     const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
     using IDType = typename IDGetter::IDType;
 
     size_t num_rows = tags_vector.size();
+    IDType prev_id{};
+    size_t prev_row = 0;
+    bool has_prev = false;
 
-    VectorWithMemoryTracking<Group> found_groups;
-    found_groups.resize(num_rows, INVALID_GROUP);
-    size_t num_found_groups = 0;
-
-    /// Look up the ids which are already stored, under a shared lock.
+    for (size_t i = 0; i != num_rows; ++i)
     {
-        SharedLockGuard lock{mutex};
-        /// The cast selects the const overload of getTypedIDMap, which requires only a shared lock.
-        const auto & id_map = const_cast<const ContextTimeSeriesTagsCollector *>(this)->getTypedIDMap<IDType>().map;
+        if (null_map && null_map[i])
+            continue;
 
-        for (size_t i = 0; i != num_rows; ++i)
+        IDType id = id_getter.get(i);
+        if (has_prev && id == prev_id)
         {
-            if (null_map && null_map[i])
-                continue;
-
-            if (const auto * it = id_map.find(id_getter.get(i)))
-            {
-                Group existing_group = it->getMapped();
-                if (*tags_vector[i] != *groups.at(existing_group))
-                    throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(existing_group));
-                found_groups[i] = existing_group;
-                ++num_found_groups;
-            }
+            if (*tags_vector[i] != *tags_vector[prev_row])
+                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], tags_vector[prev_row]);
+            continue;
         }
-    }
 
-    if (num_found_groups == num_rows_to_store)
-        return;
-
-    {
-        std::lock_guard lock{mutex};
-        auto & id_map = getTypedIDMap<IDType>().map;
-
-        for (size_t i = 0; i != num_rows; ++i)
+        auto & id_shard = shards[shardIndex(IDMapHash{}(id))];
+        Group existing_group = INVALID_GROUP;
         {
-            if (null_map && null_map[i])
-                continue;
-
-            if (found_groups[i] != INVALID_GROUP)
-                continue;
-
-            Group group = tryAddGroupUnlocked(tags_vector[i]);
-
-            typename HashMap<IDType, Group, IDMapHash>::LookupResult it = nullptr;
-            bool inserted = false;
-            id_map.emplace(id_getter.get(i), it, inserted);
-
-            if (inserted)
-                it->getMapped() = group;
-            else if (it->getMapped() != group)
-                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(it->getMapped()));
+            SharedLockGuard lock{id_shard.mutex};
+            const auto & id_map = const_cast<const Shard &>(id_shard).template getTypedIDMap<IDType>();
+            if (auto it = id_map.find(id); it != id_map.end())
+                existing_group = it->second;
         }
+
+        if (existing_group != INVALID_GROUP)
+        {
+            auto existing_tags = getTagsByGroup(existing_group);
+            if (*tags_vector[i] != *existing_tags)
+                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], existing_tags);
+            prev_id = id;
+            prev_row = i;
+            has_prev = true;
+            continue;
+        }
+
+        Group group = getGroupForTags(tags_vector[i]);
+        Group conflict_group = INVALID_GROUP;
+        {
+            std::lock_guard lock{id_shard.mutex};
+            auto & id_map = id_shard.template getTypedIDMap<IDType>();
+            auto [it, inserted] = id_map.try_emplace(id, group);
+            if (!inserted && it->second != group)
+                conflict_group = it->second;
+        }
+
+        if (conflict_group != INVALID_GROUP)
+            throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], getTagsByGroup(conflict_group));
+
+        prev_id = id;
+        prev_row = i;
+        has_prev = true;
     }
 }
 
@@ -705,7 +704,6 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
 void ContextTimeSeriesTagsCollector::storeTagsGeneric(
     const IColumn & id_data,
     const UInt8 * null_map,
-    size_t num_rows_to_store,
     const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector)
 {
     size_t num_rows = tags_vector.size();
@@ -713,57 +711,61 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
     Arena temp_arena;
     auto ids = serializeIDs(id_data, null_map, temp_arena);
 
-    VectorWithMemoryTracking<Group> found_groups;
-    found_groups.resize(num_rows, INVALID_GROUP);
-    size_t num_found_groups = 0;
+    std::string_view prev_id;
+    size_t prev_row = 0;
 
-    /// Look up the ids which are already stored, under a shared lock.
+    for (size_t i = 0; i != num_rows; ++i)
     {
-        SharedLockGuard lock{mutex};
+        std::string_view id = ids[i];
+        if (id.empty())
+            continue;
 
-        for (size_t i = 0; i != num_rows; ++i)
+        if (!prev_id.empty() && id == prev_id)
         {
-            const auto & id = ids[i];
-            if (!id.empty())
+            if (*tags_vector[i] != *tags_vector[prev_row])
+                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], tags_vector[prev_row]);
+            continue;
+        }
+
+        auto & id_shard = shards[shardIndex(StringViewHash{}(id))];
+        Group existing_group = INVALID_GROUP;
+        {
+            SharedLockGuard lock{id_shard.mutex};
+            if (auto it = id_shard.generic_id_map.find(id); it != id_shard.generic_id_map.end())
+                existing_group = it->second;
+        }
+
+        if (existing_group != INVALID_GROUP)
+        {
+            auto existing_tags = getTagsByGroup(existing_group);
+            if (*tags_vector[i] != *existing_tags)
+                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], existing_tags);
+            prev_id = id;
+            prev_row = i;
+            continue;
+        }
+
+        Group group = getGroupForTags(tags_vector[i]);
+        Group conflict_group = INVALID_GROUP;
+        {
+            std::lock_guard lock{id_shard.mutex};
+            if (auto it = id_shard.generic_id_map.find(id); it != id_shard.generic_id_map.end())
             {
-                if (const auto * it = generic_id_map.map.find(id))
-                {
-                    Group existing_group = it->getMapped();
-                    if (*tags_vector[i] != *groups.at(existing_group))
-                        throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(existing_group));
-                    found_groups[i] = existing_group;
-                    ++num_found_groups;
-                }
+                if (it->second != group)
+                    conflict_group = it->second;
+            }
+            else
+            {
+                const char * stored = id_shard.arena.insert(id.data(), id.size());
+                id_shard.generic_id_map.emplace(std::string_view{stored, id.size()}, group);
             }
         }
-    }
 
-    if (num_found_groups == num_rows_to_store)
-        return;
+        if (conflict_group != INVALID_GROUP)
+            throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], getTagsByGroup(conflict_group));
 
-    {
-        std::lock_guard lock{mutex};
-
-        for (size_t i = 0; i != num_rows; ++i)
-        {
-            const auto id = ids[i];
-            if (id.empty())
-                continue;
-
-            if (found_groups[i] != INVALID_GROUP)
-                continue;
-
-            Group group = tryAddGroupUnlocked(tags_vector[i]);
-
-            GenericIDMap::Map::LookupResult it = nullptr;
-            bool inserted = false;
-            generic_id_map.map.emplace(ArenaKeyHolder{id, generic_id_map.arena}, it, inserted);
-
-            if (inserted)
-                it->getMapped() = group;
-            else if (it->getMapped() != group)
-                throwIDWasAddedWithOtherTags(id_data, i, tags_vector[i], groups.at(it->getMapped()));
-        }
+        prev_id = id;
+        prev_row = i;
     }
 }
 
@@ -806,9 +808,6 @@ void ContextTimeSeriesTagsCollector::getGroupByIDTyped(
     res.resize(num_rows);
     Group * __restrict out = res.data();
 
-    SharedLockGuard lock{mutex};
-    const auto & id_map = getTypedIDMap<IDType>().map;
-
     /// Id columns arrive in long runs of equal values (samples are sorted by id), so reuse the previous row's group.
     IDType prev_id{};
     Group prev_group = INVALID_GROUP;
@@ -820,11 +819,18 @@ void ContextTimeSeriesTagsCollector::getGroupByIDTyped(
             out[i] = prev_group;
             continue;
         }
-        const auto * it = id_map.find(id);
-        if (!it)
+        const auto & id_shard = shards[shardIndex(IDMapHash{}(id))];
+        Group found_group = INVALID_GROUP;
+        {
+            SharedLockGuard lock{id_shard.mutex};
+            const auto & id_map = id_shard.template getTypedIDMap<IDType>();
+            if (auto it = id_map.find(id); it != id_map.end())
+                found_group = it->second;
+        }
+        if (found_group == INVALID_GROUP)
             throwUnknownID(id_data, i);
         prev_id = id;
-        prev_group = it->getMapped();
+        prev_group = found_group;
         out[i] = prev_group;
     }
 }
@@ -836,8 +842,6 @@ void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(const IColumn & id_data
 
     res.resize(num_rows);
     Group * __restrict out = res.data();
-
-    SharedLockGuard lock{mutex};
 
     /// Id columns arrive in long runs of equal values (samples are sorted by id), so reuse the previous row's group.
     Group prev_group = INVALID_GROUP;
@@ -851,10 +855,16 @@ void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(const IColumn & id_data
         }
         const char * begin = nullptr;
         auto id = id_data.serializeValueIntoArena(i, temp_arena, begin, /* settings = */ nullptr);
-        const auto * it = generic_id_map.map.find(id);
-        if (!it)
+        const auto & id_shard = shards[shardIndex(StringViewHash{}(id))];
+        Group found_group = INVALID_GROUP;
+        {
+            SharedLockGuard lock{id_shard.mutex};
+            if (auto it = id_shard.generic_id_map.find(id); it != id_shard.generic_id_map.end())
+                found_group = it->second;
+        }
+        if (found_group == INVALID_GROUP)
             throwUnknownID(id_data, i);
-        prev_group = it->getMapped();
+        prev_group = found_group;
         out[i] = prev_group;
     }
 }
@@ -862,89 +872,14 @@ void ContextTimeSeriesTagsCollector::getGroupByIDGeneric(const IColumn & id_data
 
 VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::getTagsByID(const ColumnPtr & id_column) const
 {
-    auto unwrapped = unwrapIDColumn(id_column);
-    if (unwrapped.is_nullable)
-        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected Nullable column {} of identifiers", id_column->getName());
-    size_t num_rows = unwrapped.data->size();
+    PaddedPODArray<Group> group_ids;
+    getGroupByID(id_column, group_ids);
 
     VectorWithMemoryTracking<TagNamesAndValuesPtr> res;
-    bool dispatched = dispatchIDType(*unwrapped.data, [&](const auto & id_getter)
-    {
-        res = getTagsByIDTyped(id_getter, *unwrapped.data, num_rows);
-    });
-    if (dispatched)
-        return res;
-
-    if (ColumnPtr materialized = tryMaterializeUnhandledLowCardinalityID(*unwrapped.data))
-    {
-        dispatched = dispatchIDType(*materialized, [&](const auto & id_getter)
-        {
-            res = getTagsByIDTyped(id_getter, *materialized, num_rows);
-        });
-        if (dispatched)
-            return res;
-
-        return getTagsByIDGeneric(*materialized, num_rows);
-    }
-
-    return getTagsByIDGeneric(*unwrapped.data, num_rows);
-}
-
-
-template <typename IDGetter>
-VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::getTagsByIDTyped(
-    const IDGetter & id_getter, const IColumn & id_data, size_t num_rows) const
-{
-    using IDType = typename IDGetter::IDType;
-
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> res;
-    res.reserve(num_rows);
-
+    res.resize(group_ids.size());
     SharedLockGuard lock{mutex};
-    const auto & id_map = getTypedIDMap<IDType>().map;
-
-    /// Id columns arrive in long runs of equal values (samples are sorted by id), so reuse the previous row's tags.
-    IDType prev_id{};
-    TagNamesAndValuesPtr prev_tags;
-    for (size_t i = 0; i != num_rows; ++i)
-    {
-        IDType id = id_getter.get(i);
-        if ((id == prev_id) && prev_tags)
-        {
-            res.push_back(prev_tags);
-            continue;
-        }
-        const auto * it = id_map.find(id);
-        if (!it)
-            throwUnknownID(id_data, i);
-        prev_id = id;
-        prev_tags = groups[it->getMapped()];
-        res.push_back(prev_tags);
-    }
-
-    return res;
-}
-
-
-VectorWithMemoryTracking<TagNamesAndValuesPtr> ContextTimeSeriesTagsCollector::getTagsByIDGeneric(
-    const IColumn & id_data, size_t num_rows) const
-{
-    Arena temp_arena;
-    auto keys = serializeIDs(id_data, nullptr, temp_arena);
-
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> res;
-    res.reserve(num_rows);
-
-    SharedLockGuard lock{mutex};
-
-    for (size_t i = 0; i != num_rows; ++i)
-    {
-        const auto * it = generic_id_map.map.find(keys[i]);
-        if (!it)
-            throwUnknownID(id_data, i);
-        res.push_back(groups[it->getMapped()]);
-    }
-
+    for (size_t i = 0; i != group_ids.size(); ++i)
+        res[i] = groups[group_ids[i]];
     return res;
 }
 
@@ -954,7 +889,7 @@ Group ContextTimeSeriesTagsCollector::transformTags(Group group, TransformFunc &
 {
     auto old_tags = getTagsByGroup(group);
     auto new_tags = transform_func(old_tags);
-    if (*new_tags == *old_tags)
+    if (new_tags == old_tags || *new_tags == *old_tags)
         return group;
     return getGroupForTags(new_tags);
 }
@@ -966,13 +901,11 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags(co
     if (groups_.empty())
         return {};
 
-    auto tags_vector = getTagsByGroup(groups_);
-    chassert(tags_vector.size() == groups_.size());
-
     VectorWithMemoryTracking<Group> res;
     res.resize(groups_.size());
 
-    size_t num_new_tags = 0;
+    VectorWithMemoryTracking<Group> unique_groups;
+    unique_groups.reserve(groups_.size());
 
     auto [min_group_it, max_group_it] = std::minmax_element(groups_.begin(), groups_.end());
     Group min_group = *min_group_it;
@@ -991,35 +924,45 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::transformTags(co
 
         for (size_t i = 0; i != groups_.size(); ++i)
         {
-            size_t & index = indices_by_group[groups_[i] - min_group];
+            Group old_group = groups_[i];
+            size_t & index = indices_by_group[old_group - min_group];
             if (index == not_found)
             {
-                index = num_new_tags;
-                tags_vector[num_new_tags++] = transform_func(tags_vector[i]);
+                index = unique_groups.size();
+                unique_groups.push_back(old_group);
             }
             res[i] = index;
         }
     }
     else
     {
-        std::unordered_map<Group, size_t> indices_by_group;
+        FlatMap<Group, size_t> indices_by_group;
 
         for (size_t i = 0; i != groups_.size(); ++i)
         {
-            Group group = groups_[i];
-            auto [it, inserted] = indices_by_group.try_emplace(group, num_new_tags);
+            Group old_group = groups_[i];
+            auto [it, inserted] = indices_by_group.try_emplace(old_group, unique_groups.size());
             if (inserted)
-                tags_vector[num_new_tags++] = transform_func(tags_vector[i]);
+                unique_groups.push_back(old_group);
             res[i] = it->second;
         }
     }
 
-    tags_vector.resize(num_new_tags);
-
-    auto new_groups = getGroupForTags(tags_vector);
+    auto unique_tags = getTagsByGroup(unique_groups);
+    VectorWithMemoryTracking<Group> new_groups(unique_groups.size(), INVALID_GROUP);
+    for (size_t u = 0; u != unique_groups.size(); ++u)
+    {
+        auto new_tags = transform_func(unique_tags[u]);
+        if (new_tags == unique_tags[u])
+            new_groups[u] = unique_groups[u];
+        else if (new_tags->empty())
+            new_groups[u] = getGroupForNoTags();
+        else
+            new_groups[u] = getOrAddGroupForKey(TagsKey{std::move(new_tags)});
+    }
 
     for (auto & index : res)
-        index = new_groups.at(index);
+        index = new_groups[index];
 
     return res;
 }
