@@ -84,8 +84,8 @@ public:
             auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagsArrayFromArgument(name, arguments, 0);
             auto & sampling_keys = result_column->getData();
             sampling_keys.reserve(tags_vector.size());
-            for (const auto & tags : tags_vector)
-                sampling_keys.push_back(getTimeSeriesTagsSamplingKey(*tags));
+            for (const auto & tags : tags_vector.rows)
+                sampling_keys.push_back(getTimeSeriesTagsSamplingKey(tags));
         }
         else
         {

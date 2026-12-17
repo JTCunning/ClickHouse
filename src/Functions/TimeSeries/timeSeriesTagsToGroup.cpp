@@ -114,7 +114,7 @@ public:
 
         auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 0);
 
-        auto groups = tags_collector->getGroupForTags(tags_vector);
+        auto groups = tags_collector->getGroupForTags(tags_vector.rows);
         chassert(groups.size() == input_rows_count);
 
         return TimeSeriesTagsFunctionHelpers::makeColumnForGroup(groups);

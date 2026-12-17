@@ -108,22 +108,23 @@ public:
 
         if (pos != static_cast<size_t>(-1))
         {
-            TimeSeriesTagsFunctionHelpers::TagNamesAndValuesPtr tags;
+            String tags_str;
             if (!has_group_argument)
             {
                 auto arguments_at_pos = arguments;
                 arguments_at_pos[1].column = arguments[1].column->cut(pos, 1);
-                tags = TimeSeriesTagsFunctionHelpers::extractTagsArrayFromArgument(name, arguments_at_pos, 1).front();
+                auto extracted = TimeSeriesTagsFunctionHelpers::extractTagsArrayFromArgument(name, arguments_at_pos, 1);
+                tags_str = ContextTimeSeriesTagsCollector::toString(extracted.rows.front());
             }
             else
             {
-                tags = tags_collector->getTagsByGroup(arguments[1].column->getUInt(pos));
+                tags_str = ContextTimeSeriesTagsCollector::toString(tags_collector->getTagsByGroup(arguments[1].column->getUInt(pos)));
             }
 
             throw Exception(
                 ErrorCodes::CANNOT_EXECUTE_PROMQL_QUERY,
                 "Multiple series have the same tags {}, duplicate series in the same result set are not allowed",
-                ContextTimeSeriesTagsCollector::toString(tags));
+                tags_str);
         }
 
         return ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0));

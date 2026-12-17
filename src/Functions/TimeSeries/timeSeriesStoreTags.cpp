@@ -116,7 +116,7 @@ public:
         if (!tags_collector)
             throw Exception(ErrorCodes::THERE_IS_NO_QUERY, "Function {} can be executed only in a query", name);
         auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 1);
-        tags_collector->storeTags(arguments[0].column, tags_vector);
+        tags_collector->storeTags(arguments[0].column, tags_vector.rows);
         return arguments[0].column;
     }
 

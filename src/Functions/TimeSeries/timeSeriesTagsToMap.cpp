@@ -61,7 +61,7 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t /* input_rows_count */) const override
     {
         auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 0);
-        return TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(tags_vector);
+        return TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(tags_vector.rows);
     }
 };
 

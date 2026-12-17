@@ -6,7 +6,7 @@
 namespace DB
 {
 
-UInt64 getTimeSeriesTagsSamplingKey(const TimeSeriesTagNamesAndValues & tags)
+UInt64 getTimeSeriesTagsSamplingKey(TimeSeriesTagViews tags)
 {
     UInt64 hash = 0;
     for (const auto & [tag_name, tag_value] : tags)

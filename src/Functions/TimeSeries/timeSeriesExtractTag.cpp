@@ -92,10 +92,14 @@ public:
             tag_values->reserve(tags_vector.size());
             null_map->reserve(tags_vector.size());
 
-            for (const auto & tags : tags_vector)
+            for (const auto & tags : tags_vector.rows)
             {
-                auto it = std::find_if(tags->begin(), tags->end(), [&](const auto & tag) { return tag.first == tag_to_extract; });
-                bool found = (it != tags->end());
+                auto it = std::lower_bound(
+                    tags.begin(),
+                    tags.end(),
+                    std::string_view{tag_to_extract},
+                    [](const auto & tag, std::string_view target) { return tag.first < target; });
+                bool found = (it != tags.end() && it->first == tag_to_extract);
                 if (found)
                     tag_values->insertData(it->second.data(), it->second.size());
                 else

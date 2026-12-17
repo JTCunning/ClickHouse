@@ -1,9 +1,12 @@
 #pragma once
 
 #include <Columns/IColumn_fwd.h>
+#include <Common/Arena.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 #include <base/types.h>
-#include <Common/VectorWithMemoryTracking.h>
+
+#include <span>
 
 
 namespace DB
@@ -15,9 +18,19 @@ namespace DB
 
 namespace DB::TimeSeriesTagsFunctionHelpers
 {
-using TagNamesAndValues = ContextTimeSeriesTagsCollector::TagNamesAndValues;
-using TagNamesAndValuesPtr = ContextTimeSeriesTagsCollector::TagNamesAndValuesPtr;
+using TagViews = ContextTimeSeriesTagsCollector::TagViews;
 using Group = ContextTimeSeriesTagsCollector::Group;
+
+/// Flat extracted tags for a chunk: `rows` references `pairs`, whose string views point into
+/// the input columns or into materialized wrappers kept alive by `column_holders`.
+struct ExtractedTags
+{
+    VectorWithMemoryTracking<ColumnPtr> column_holders;
+    VectorWithMemoryTracking<TimeSeriesTagView> pairs;
+    VectorWithMemoryTracking<TagViews> rows;
+
+    [[nodiscard]] size_t size() const { return rows.size(); }
+};
 
 /// Checks the types of specified function arguments containing names and values of tags.
 /// The first of these arguments is an argument containing an array of tuples Array(Tuple(String, String)),
@@ -32,7 +45,7 @@ void checkArgumentTypesForTagNamesAndValues(
 /// The first of these arguments is an argument containing an array of tuples Array(Tuple(String, String)),
 /// and zero or even number of other arguments contain separate pairs name & value.
 /// It looks like this: [('tag_name1', 'tag_value1'), ...], 'tag_name2', 'tag_value2', ...
-VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArguments(
+ExtractedTags extractTagNamesAndValuesFromArguments(
     std::string_view function_name,
     const ColumnsWithTypeAndName & arguments,
     size_t start_argument_index);
@@ -55,7 +68,7 @@ void checkArgumentTypesForTagsArrayOrGroup(std::string_view function_name, const
 
 /// Extracts sets of tags from a function argument containing a tags array.
 /// Each returned set of tags is sorted by tag name, and tags with empty values are removed.
-VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagsArrayFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
+ExtractedTags extractTagsArrayFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
 
 /// Checks the type of a function argument containing a constant tag name.
 void checkArgumentTypeForConstTagName(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
@@ -80,20 +93,21 @@ Strings extractConstStringsFromArgument(std::string_view function_name, const Co
 void checkArgumentTypeForID(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, bool allow_nullable = false);
 
 /// Converts a vector of groups to a column.
-ColumnPtr makeColumnForGroup(const VectorWithMemoryTracking<Group> & groups);
+ColumnPtr makeColumnForGroup(std::span<const Group> groups);
 
 /// Converts a vector of tags to a column of type Map(String, String).
-ColumnPtr makeColumnForTagNamesAndValues(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+ColumnPtr makeColumnForTagNamesAndValues(std::span<const TagViews> tags_vector);
 
 /// Applies a transformation to each set of tags extracted from a function argument containing a tags array,
 /// returns the transformed sets of tags as a column of type Map(String, String).
 template <typename Transform>
 ColumnPtr transformTagsArrayFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, Transform && transform)
 {
-    auto tags_vector = extractTagsArrayFromArgument(function_name, arguments, argument_index);
-    for (auto & tags : tags_vector)
-        tags = transform(tags);
-    return makeColumnForTagNamesAndValues(tags_vector);
+    auto extracted = extractTagsArrayFromArgument(function_name, arguments, argument_index);
+    Arena arena;
+    for (auto & tags : extracted.rows)
+        tags = transform(tags, arena);
+    return makeColumnForTagNamesAndValues(extracted.rows);
 }
 
 }

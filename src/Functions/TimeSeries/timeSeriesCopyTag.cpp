@@ -92,11 +92,12 @@ public:
             auto src_tags_vector = TimeSeriesTagsFunctionHelpers::extractTagsArrayFromArgument(name, arguments, 1);
             chassert(dest_tags_vector.size() == src_tags_vector.size());
 
+            Arena arena;
             TimeSeriesTagsTransforms::CopyTag transform{tag_to_copy};
-            for (size_t i = 0; i != dest_tags_vector.size(); ++i)
-                dest_tags_vector[i] = transform(dest_tags_vector[i], src_tags_vector[i]);
+            for (size_t i = 0; i != dest_tags_vector.rows.size(); ++i)
+                dest_tags_vector.rows[i] = transform(dest_tags_vector.rows[i], src_tags_vector.rows[i], arena);
 
-            return TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(dest_tags_vector);
+            return TimeSeriesTagsFunctionHelpers::makeColumnForTagNamesAndValues(dest_tags_vector.rows);
         }
 
         auto dest_groups = TimeSeriesTagsFunctionHelpers::extractGroupFromArgument(name, arguments, 0, /* return_single_element_if_const_column = */ true);

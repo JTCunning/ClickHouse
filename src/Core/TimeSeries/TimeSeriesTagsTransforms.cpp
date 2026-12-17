@@ -5,7 +5,9 @@
 #include <IO/ReadHelpers.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
+#include <cstring>
 
 
 namespace DB::ErrorCodes
@@ -19,51 +21,80 @@ namespace DB::TimeSeriesTagsTransforms
 
 namespace
 {
+    constexpr size_t INLINE_TAG_BUFFER_SIZE = 64;
+
+    TimeSeriesTagView * allocTagViews(Arena & arena, size_t count)
+    {
+        return reinterpret_cast<TimeSeriesTagView *>(arena.alignedAlloc(count * sizeof(TimeSeriesTagView), alignof(TimeSeriesTagView)));
+    }
+
+    TimeSeriesTagViews copyTagViewsToArena(const TimeSeriesTagView * src, size_t count, Arena & arena)
+    {
+        if (count == 0)
+            return {};
+        TimeSeriesTagView * dst = allocTagViews(arena, count);
+        std::memcpy(dst, src, count * sizeof(TimeSeriesTagView));
+        return {dst, count};
+    }
+
+    auto findTagByName(TimeSeriesTagViews tags, std::string_view name)
+    {
+        return std::lower_bound(
+            tags.begin(),
+            tags.end(),
+            name,
+            [](const TimeSeriesTagView & tag, std::string_view target) { return tag.first < target; });
+    }
+
     /// Adds the tag `dest_tag` with a specified value to the list of tags keeping the list sorted.
     /// If the specified value is empty then the function will remove this tag from the list.
-    TagNamesAndValuesPtr addDestTag(const TagNamesAndValuesPtr & old_tags, std::string_view dest_tag, String && dest_value)
+    TimeSeriesTagViews addDestTag(TimeSeriesTagViews old_tags, std::string_view dest_tag, std::string_view dest_value, Arena & arena)
     {
-        size_t insert_pos = old_tags->size();
-        std::string_view current_value;
-
-        for (size_t i = 0; i != old_tags->size(); ++i)
-        {
-            const auto & [tag_name, tag_value] = (*old_tags)[i];
-            int cmp = tag_name.compare(dest_tag);
-            if (cmp == 0)
-            {
-                current_value = tag_value;
-                insert_pos = i;
-                break;
-            }
-            else if (cmp > 0)
-            {
-                insert_pos = i;
-                break;
-            }
-        }
+        auto it = findTagByName(old_tags, dest_tag);
+        size_t insert_pos = static_cast<size_t>(it - old_tags.begin());
+        bool found = (it != old_tags.end() && it->first == dest_tag);
+        std::string_view current_value = found ? it->second : std::string_view{};
 
         if (current_value == dest_value)
             return old_tags;
 
-        /// Calculate number of tags in the result.
-        size_t new_size = old_tags->size() + !dest_value.empty() - !current_value.empty();
+        size_t new_size = old_tags.size() + !dest_value.empty() - found;
+        if (new_size == 0)
+            return {};
 
-        auto new_tags = std::make_shared<TagNamesAndValues>();
-        new_tags->reserve(new_size);
+        if (dest_value.empty() && found)
+        {
+            if (insert_pos == 0)
+                return old_tags.subspan(1);
+            if (insert_pos + 1 == old_tags.size())
+                return old_tags.first(insert_pos);
+        }
 
-        /// Copy all the tags before `dest_tag`.
-        new_tags->assign(old_tags->begin(), old_tags->begin() + insert_pos);
+        TimeSeriesTagView * dst = allocTagViews(arena, new_size);
+        if (insert_pos > 0)
+            std::memcpy(dst, old_tags.data(), insert_pos * sizeof(TimeSeriesTagView));
 
+        size_t write_pos = insert_pos;
         if (!dest_value.empty())
-            new_tags->emplace_back(dest_tag, std::move(dest_value));
+            dst[write_pos++] = {dest_tag, dest_value};
 
-        /// Copy all the tags after `dest_tag`.
-        size_t next_pos = !current_value.empty() ? (insert_pos + 1) : insert_pos;
-        new_tags->insert(new_tags->end(), old_tags->begin() + next_pos, old_tags->end());
+        size_t next_pos = found ? (insert_pos + 1) : insert_pos;
+        if (next_pos < old_tags.size())
+            std::memcpy(dst + write_pos, old_tags.data() + next_pos, (old_tags.size() - next_pos) * sizeof(TimeSeriesTagView));
 
-        chassert(new_tags->size() == new_size);
-        return new_tags;
+        chassert(write_pos + (old_tags.size() - next_pos) == new_size);
+        return {dst, new_size};
+    }
+
+    VectorWithMemoryTracking<std::string_view> makeSortedUniqueTagNames(const Strings & names)
+    {
+        VectorWithMemoryTracking<std::string_view> res;
+        res.reserve(names.size());
+        for (const auto & name : names)
+            res.emplace_back(name);
+        std::sort(res.begin(), res.end());
+        res.erase(std::unique(res.begin(), res.end()), res.end());
+        return res;
     }
 }
 
@@ -73,109 +104,129 @@ RemoveTag::RemoveTag(const String & tag_to_remove_)
 {
 }
 
-TagNamesAndValuesPtr RemoveTag::operator()(const TagNamesAndValuesPtr & old_tags) const
+TimeSeriesTagViews RemoveTag::operator()(TimeSeriesTagViews old_tags, Arena & arena) const
 {
-    size_t old_size = old_tags->size();
-    size_t remove_pos = static_cast<size_t>(-1);
-
-    for (size_t i = 0; i != old_size; ++i)
-    {
-        const auto & tag_name = (*old_tags)[i].first;
-        if (tag_name == tag_to_remove)
-        {
-            remove_pos = i;
-            break;
-        }
-    }
-
-    if (remove_pos == static_cast<size_t>(-1))
+    size_t old_size = old_tags.size();
+    if (old_size == 0)
         return old_tags;
 
-    auto new_tags = std::make_shared<TagNamesAndValues>();
-    new_tags->reserve(old_size - 1);
+    if (old_tags[0].first == tag_to_remove)
+        return old_tags.subspan(1);
 
-    new_tags->assign(old_tags->begin(), old_tags->begin() + remove_pos);
+    auto it = findTagByName(old_tags.subspan(1), tag_to_remove);
+    if (it == old_tags.end() || it->first != tag_to_remove)
+        return old_tags;
 
-    if (remove_pos + 1 < old_size)
-        new_tags->insert(new_tags->end(), old_tags->begin() + remove_pos + 1, old_tags->end());
+    size_t remove_pos = static_cast<size_t>(it - old_tags.begin());
+    if (remove_pos + 1 == old_size)
+        return old_tags.first(remove_pos);
 
-    return new_tags;
+    TimeSeriesTagView * dst = allocTagViews(arena, old_size - 1);
+    std::memcpy(dst, old_tags.data(), remove_pos * sizeof(TimeSeriesTagView));
+    std::memcpy(dst + remove_pos, old_tags.data() + remove_pos + 1, (old_size - remove_pos - 1) * sizeof(TimeSeriesTagView));
+    return {dst, old_size - 1};
 }
 
 
 RemoveTags::RemoveTags(const Strings & tags_to_remove_)
-    : tags_to_remove(tags_to_remove_.begin(), tags_to_remove_.end())
+    : tags_to_remove(makeSortedUniqueTagNames(tags_to_remove_))
 {
 }
 
-TagNamesAndValuesPtr RemoveTags::operator()(const TagNamesAndValuesPtr & old_tags) const
+TimeSeriesTagViews RemoveTags::operator()(TimeSeriesTagViews old_tags, Arena & arena) const
 {
-    size_t old_size = old_tags->size();
-    size_t remove_pos = static_cast<size_t>(-1);
-
-    for (size_t i = 0; i != old_size; ++i)
-    {
-        const auto & tag_name = (*old_tags)[i].first;
-        if (tags_to_remove.contains(tag_name))
-        {
-            remove_pos = i;
-            break;
-        }
-    }
-
-    if (remove_pos == static_cast<size_t>(-1))
+    if (old_tags.empty() || tags_to_remove.empty())
         return old_tags;
 
-    auto new_tags = std::make_shared<TagNamesAndValues>();
-    new_tags->reserve(old_size - 1);
-    new_tags->assign(old_tags->begin(), old_tags->begin() + remove_pos);
-
-    for (size_t i = remove_pos + 1; i != old_size; ++i)
+    auto filter_into = [&](TimeSeriesTagView * buf) -> size_t
     {
-        const auto & tag_name_and_value = (*old_tags)[i];
-        if (!tags_to_remove.contains(tag_name_and_value.first))
-            new_tags->emplace_back(tag_name_and_value);
+        size_t kept = 0;
+        size_t i = 0;
+        size_t j = 0;
+        const size_t n = old_tags.size();
+        const size_t m = tags_to_remove.size();
+        while (i < n && j < m)
+        {
+            int cmp = old_tags[i].first.compare(tags_to_remove[j]);
+            if (cmp < 0)
+                buf[kept++] = old_tags[i++];
+            else if (cmp > 0)
+                ++j;
+            else
+            {
+                ++i;
+                ++j;
+            }
+        }
+        while (i < n)
+            buf[kept++] = old_tags[i++];
+        return kept;
+    };
+
+    if (old_tags.size() <= INLINE_TAG_BUFFER_SIZE)
+    {
+        std::array<TimeSeriesTagView, INLINE_TAG_BUFFER_SIZE> buf;
+        size_t kept = filter_into(buf.data());
+        if (kept == old_tags.size())
+            return old_tags;
+        return copyTagViewsToArena(buf.data(), kept, arena);
     }
 
-    return new_tags;
+    VectorWithMemoryTracking<TimeSeriesTagView> buf(old_tags.size());
+    size_t kept = filter_into(buf.data());
+    if (kept == old_tags.size())
+        return old_tags;
+    return copyTagViewsToArena(buf.data(), kept, arena);
 }
 
 
 RemoveAllTagsExcept::RemoveAllTagsExcept(const Strings & tags_to_keep_)
-    : tags_to_keep(tags_to_keep_.begin(), tags_to_keep_.end())
+    : tags_to_keep(makeSortedUniqueTagNames(tags_to_keep_))
 {
 }
 
-TagNamesAndValuesPtr RemoveAllTagsExcept::operator()(const TagNamesAndValuesPtr & old_tags) const
+TimeSeriesTagViews RemoveAllTagsExcept::operator()(TimeSeriesTagViews old_tags, Arena & arena) const
 {
-    size_t old_size = old_tags->size();
-    size_t remove_pos = static_cast<size_t>(-1);
+    if (old_tags.empty() || tags_to_keep.empty())
+        return {};
 
-    for (size_t i = 0; i != old_size; ++i)
+    auto filter_into = [&](TimeSeriesTagView * buf) -> size_t
     {
-        const auto & tag_name = (*old_tags)[i].first;
-        if (!tags_to_keep.contains(tag_name))
+        size_t kept = 0;
+        size_t i = 0;
+        size_t j = 0;
+        const size_t n = old_tags.size();
+        const size_t m = tags_to_keep.size();
+        while (i < n && j < m)
         {
-            remove_pos = i;
-            break;
+            int cmp = old_tags[i].first.compare(tags_to_keep[j]);
+            if (cmp < 0)
+                ++i;
+            else if (cmp > 0)
+                ++j;
+            else
+            {
+                buf[kept++] = old_tags[i++];
+                ++j;
+            }
         }
-    }
+        return kept;
+    };
 
-    if (remove_pos == static_cast<size_t>(-1))
-        return old_tags;
-
-    auto new_tags = std::make_shared<TagNamesAndValues>();
-    new_tags->reserve(old_size - 1);
-    new_tags->assign(old_tags->begin(), old_tags->begin() + remove_pos);
-
-    for (size_t i = remove_pos + 1; i != old_size; ++i)
+    if (old_tags.size() <= INLINE_TAG_BUFFER_SIZE)
     {
-        const auto & tag_name_and_value = (*old_tags)[i];
-        if (tags_to_keep.contains(tag_name_and_value.first))
-            new_tags->emplace_back(tag_name_and_value);
+        std::array<TimeSeriesTagView, INLINE_TAG_BUFFER_SIZE> buf;
+        size_t kept = filter_into(buf.data());
+        if (kept == old_tags.size())
+            return old_tags;
+        return copyTagViewsToArena(buf.data(), kept, arena);
     }
 
-    return new_tags;
+    VectorWithMemoryTracking<TimeSeriesTagView> buf(old_tags.size());
+    size_t kept = filter_into(buf.data());
+    if (kept == old_tags.size())
+        return old_tags;
+    return copyTagViewsToArena(buf.data(), kept, arena);
 }
 
 
@@ -184,60 +235,14 @@ CopyTag::CopyTag(const String & tag_to_copy_)
 {
 }
 
-TagNamesAndValuesPtr CopyTag::operator()(const TagNamesAndValuesPtr & dest_tags, const TagNamesAndValuesPtr & src_tags) const
+TimeSeriesTagViews CopyTag::operator()(TimeSeriesTagViews dest_tags, TimeSeriesTagViews src_tags, Arena & arena) const
 {
-    /// Extract the value of the tag we're going to copy from `src_tags`.
     std::string_view new_value;
-    for (const auto & [tag_name, tag_value] : *src_tags)
-    {
-        if (tag_name == tag_to_copy)
-        {
-            new_value = tag_value;
-            break;
-        }
-    }
+    auto it = findTagByName(src_tags, tag_to_copy);
+    if (it != src_tags.end() && it->first == tag_to_copy)
+        new_value = it->second;
 
-    /// Finds the insert position of this tag in `dest_tags`.
-    size_t insert_pos = dest_tags->size();
-    std::string_view current_value;
-
-    for (size_t i = 0; i != dest_tags->size(); ++i)
-    {
-        int cmp = (*dest_tags)[i].first.compare(tag_to_copy);
-        if (cmp == 0)
-        {
-            current_value = (*dest_tags)[i].second;
-            insert_pos = i;
-            break;
-        }
-        else if (cmp > 0)
-        {
-            insert_pos = i;
-            break;
-        }
-    }
-
-    if (current_value == new_value)
-        return dest_tags; /// No need to copy.
-
-    /// Calculate number of tags in the result.
-    size_t new_size = dest_tags->size() + !new_value.empty() - !current_value.empty();
-
-    auto new_tags = std::make_shared<TagNamesAndValues>();
-    new_tags->reserve(new_size);
-
-    /// Copy all the tags before `tag_to_copy`.
-    new_tags->assign(dest_tags->begin(), dest_tags->begin() + insert_pos);
-
-    if (!new_value.empty())
-        new_tags->emplace_back(tag_to_copy, new_value);
-
-    /// Copy all the tags after `tag_to_copy`.
-    size_t next_pos = !current_value.empty() ? (insert_pos + 1) : insert_pos;
-    new_tags->insert(new_tags->end(), dest_tags->begin() + next_pos, dest_tags->end());
-
-    chassert(new_tags->size() == new_size);
-    return new_tags;
+    return addDestTag(dest_tags, tag_to_copy, new_value, arena);
 }
 
 
@@ -251,81 +256,89 @@ CopyTags::CopyTags(const Strings & tags_to_copy_)
     std::sort(tags_to_copy.begin(), tags_to_copy.end());
     tags_to_copy.erase(std::unique(tags_to_copy.begin(), tags_to_copy.end()), tags_to_copy.end());
 
-    for (size_t i = 0; i != tags_to_copy.size(); ++i)
-        positions_in_tags_to_copy[tags_to_copy[i].first] = i;
-
     num_tags_to_copy = tags_to_copy.size();
 }
 
-TagNamesAndValuesPtr CopyTags::operator()(const TagNamesAndValuesPtr & dest_tags, const TagNamesAndValuesPtr & src_tags)
+TimeSeriesTagViews CopyTags::operator()(TimeSeriesTagViews dest_tags, TimeSeriesTagViews src_tags, Arena & arena)
 {
-    /// Clear the values which were copied last time operator() was called.
-    for (auto & [_, new_value] : tags_to_copy)
-        new_value = {};
+    if (num_tags_to_copy == 0)
+        return dest_tags;
 
-    /// Extract the values of the tags we're going to copy from `src_tags`.
+    /// Extract values of `tags_to_copy` from sorted `src_tags` in a single merge pass.
     size_t num_new_values = 0;
-    for (const auto & [tag_name, tag_value] : *src_tags)
     {
-        auto it = positions_in_tags_to_copy.find(tag_name);
-        if (it != positions_in_tags_to_copy.end())
+        size_t i = 0;
+        size_t j = 0;
+        const size_t src_size = src_tags.size();
+        while (j < num_tags_to_copy)
         {
-            size_t j = it->second;
-            auto & new_value = tags_to_copy[j].second;
-            if (!tag_value.empty() && new_value.empty())
-            {
-                new_value = tag_value;
-                ++num_new_values;
-            }
-        }
-    }
-
-    size_t num_dest_tags = dest_tags->size();
-
-    auto new_tags = std::make_shared<TagNamesAndValues>();
-    new_tags->reserve(num_dest_tags + num_new_values);
-
-    /// Merge two sorted lists `dest_tags` and `tags_to_copy` into one sorted list `new_tags`.
-    /// NOTE: Some elements in `tags_to_copy` may have empty values which means we should skip them.
-
-    size_t i = 0; /// index in `dest_tags`
-    size_t j = 0; /// index in `tags_to_copy`
-    while ((i < num_dest_tags) && (j < num_tags_to_copy))
-    {
-        const auto & [dest_tag, dest_value] = (*dest_tags)[i];
-        const auto & [tag_to_copy, new_value] = tags_to_copy[j];
-        int cmp = dest_tag.compare(tag_to_copy);
-        if (cmp < 0)
-        {
-            new_tags->emplace_back(dest_tag, dest_value);
-            ++i;
-        }
-        else
-        {
-            if (!new_value.empty())
-                new_tags->emplace_back(tag_to_copy, new_value);
-            if (cmp == 0)
+            tags_to_copy[j].second = {};
+            while (i < src_size && src_tags[i].first < tags_to_copy[j].first)
                 ++i;
+            if (i < src_size && src_tags[i].first == tags_to_copy[j].first)
+            {
+                if (!src_tags[i].second.empty())
+                {
+                    tags_to_copy[j].second = src_tags[i].second;
+                    ++num_new_values;
+                }
+                ++i;
+            }
             ++j;
         }
     }
 
-    if (i < num_dest_tags)
+    auto merge_into = [&](TimeSeriesTagView * buf) -> size_t
     {
-        new_tags->insert(new_tags->end(), dest_tags->begin() + i, dest_tags->end());
-    }
-
-    if (j < num_tags_to_copy)
-    {
-        for (; j != num_tags_to_copy; ++j)
+        size_t out = 0;
+        size_t i = 0;
+        size_t j = 0;
+        const size_t num_dest_tags = dest_tags.size();
+        while (i < num_dest_tags && j < num_tags_to_copy)
         {
-            auto & [tag_to_copy, new_value] = tags_to_copy[j];
-            if (!new_value.empty())
-                new_tags->emplace_back(tag_to_copy, new_value);
+            const auto & [dest_tag, dest_value] = dest_tags[i];
+            const auto & [tag_to_copy, new_value] = tags_to_copy[j];
+            int cmp = dest_tag.compare(tag_to_copy);
+            if (cmp < 0)
+            {
+                buf[out++] = {dest_tag, dest_value};
+                ++i;
+            }
+            else
+            {
+                if (!new_value.empty())
+                    buf[out++] = {tag_to_copy, new_value};
+                if (cmp == 0)
+                    ++i;
+                ++j;
+            }
         }
+        while (i < num_dest_tags)
+            buf[out++] = dest_tags[i++];
+        while (j < num_tags_to_copy)
+        {
+            const auto & [tag_to_copy, new_value] = tags_to_copy[j++];
+            if (!new_value.empty())
+                buf[out++] = {tag_to_copy, new_value};
+        }
+        return out;
+    };
+
+    const size_t max_out = dest_tags.size() + num_new_values;
+    if (max_out <= INLINE_TAG_BUFFER_SIZE)
+    {
+        std::array<TimeSeriesTagView, INLINE_TAG_BUFFER_SIZE> buf;
+        size_t out = merge_into(buf.data());
+        if (areTimeSeriesTagsEqual({buf.data(), out}, dest_tags))
+            return dest_tags;
+        return copyTagViewsToArena(buf.data(), out, arena);
     }
 
-    return new_tags;
+    VectorWithMemoryTracking<TimeSeriesTagView> buf(max_out);
+    size_t out = merge_into(buf.data());
+    if (areTimeSeriesTagsEqual({buf.data(), out}, dest_tags))
+        return dest_tags;
+    return copyTagViewsToArena(buf.data(), out, arena);
 }
 
 
@@ -338,16 +351,14 @@ JoinTags::JoinTags(const String & dest_tag_, const String & separator_, const St
     separators_total_length = src_values.empty() ? 0 : (separator.length() * (src_values.size() - 1));
 }
 
-TagNamesAndValuesPtr JoinTags::operator()(const TagNamesAndValuesPtr & old_tags)
+TimeSeriesTagViews JoinTags::operator()(TimeSeriesTagViews old_tags, Arena & arena)
 {
-    /// Clear the values which were copied last time operator() was called.
     for (auto & src_value : src_values)
         src_value = {};
 
     size_t dest_length = separators_total_length;
 
-    /// Collect all values we're going to concatenate in `src_values` in the correct order.
-    for (const auto & [tag_name, tag_value] : *old_tags)
+    for (const auto & [tag_name, tag_value] : old_tags)
     {
         auto it = positions_in_src_tags.find(tag_name);
         if (it != positions_in_src_tags.end())
@@ -360,22 +371,34 @@ TagNamesAndValuesPtr JoinTags::operator()(const TagNamesAndValuesPtr & old_tags)
         }
     }
 
-    /// Calculate the concatenated value.
-    String dest_value;
-
-    if (!src_values.empty())
+    std::string_view dest_value;
+    if (!src_values.empty() && dest_length > 0)
     {
-        dest_value.reserve(dest_length);
-        dest_value += src_values[0];
+        char * buf = arena.alloc(dest_length);
+        char * pos = buf;
+        if (!src_values[0].empty())
+        {
+            std::memcpy(pos, src_values[0].data(), src_values[0].size());
+            pos += src_values[0].size();
+        }
         for (size_t i = 1; i != src_values.size(); ++i)
         {
-            dest_value += separator;
-            dest_value += src_values[i];
+            if (!separator.empty())
+            {
+                std::memcpy(pos, separator.data(), separator.size());
+                pos += separator.size();
+            }
+            if (!src_values[i].empty())
+            {
+                std::memcpy(pos, src_values[i].data(), src_values[i].size());
+                pos += src_values[i].size();
+            }
         }
+        chassert(static_cast<size_t>(pos - buf) == dest_length);
+        dest_value = {buf, dest_length};
     }
 
-    /// Add the tag `dest_tag` to the list of tags.
-    return addDestTag(old_tags, dest_tag, std::move(dest_value));
+    return addDestTag(old_tags, dest_tag, dest_value, arena);
 }
 
 
@@ -394,35 +417,47 @@ ReplaceTag::ReplaceTag(const String & dest_tag_, const String & replacement_, co
     submatches.resize(1 + regex.NumberOfCapturingGroups());
 }
 
-TagNamesAndValuesPtr ReplaceTag::operator()(const TagNamesAndValuesPtr & old_tags)
+TimeSeriesTagViews ReplaceTag::operator()(TimeSeriesTagViews old_tags, Arena & arena)
 {
-    /// Find `src_tag` in the old tags.
     std::string_view src_value;
-    for (const auto & [tag_name, tag_value] : *old_tags)
+    if (!src_tag.empty())
     {
-        if (tag_name == src_tag)
-            src_value = tag_value;
+        auto it = findTagByName(old_tags, src_tag);
+        if (it != old_tags.end() && it->first == src_tag)
+            src_value = it->second;
     }
 
-    /// Check if it matches and extract submatches if it is so.
     if (!regex.Match(src_value, 0, src_value.length(), re2::RE2::ANCHOR_BOTH, submatches.data(), static_cast<int>(submatches.size())))
-    {
-        /// If the regular expression doesn't match then the original tags are returned unchanged.
         return old_tags;
-    }
 
-    /// Calculate the replacement using the specified pattern and extracted submatches.
-    String dest_value;
+    size_t dest_length = 0;
     for (const auto & fragment : replacement_fragments)
     {
         if (!fragment.text.empty())
-            dest_value += fragment.text;
+            dest_length += fragment.text.size();
         else
-            dest_value += submatches.at(fragment.capturing_group);
+            dest_length += submatches.at(fragment.capturing_group).size();
     }
 
-    /// Add the tag `dest_tag` to the list of tags.
-    return addDestTag(old_tags, dest_tag, std::move(dest_value));
+    std::string_view dest_value;
+    if (dest_length > 0)
+    {
+        char * buf = arena.alloc(dest_length);
+        char * pos = buf;
+        for (const auto & fragment : replacement_fragments)
+        {
+            std::string_view part = !fragment.text.empty() ? std::string_view{fragment.text} : submatches.at(fragment.capturing_group);
+            if (!part.empty())
+            {
+                std::memcpy(pos, part.data(), part.size());
+                pos += part.size();
+            }
+        }
+        chassert(static_cast<size_t>(pos - buf) == dest_length);
+        dest_value = {buf, dest_length};
+    }
+
+    return addDestTag(old_tags, dest_tag, dest_value, arena);
 }
 
 void ReplaceTag::parseReplacementPattern(std::string_view replacement_)

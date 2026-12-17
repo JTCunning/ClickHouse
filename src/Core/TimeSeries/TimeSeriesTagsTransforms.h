@@ -1,10 +1,11 @@
 #pragma once
 
+#include <Common/Arena.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
 #include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
+#include <Core/Types.h>
 
 
 /// Transformations of a set of tags to another set of tags.
@@ -14,15 +15,14 @@
 namespace DB::TimeSeriesTagsTransforms
 {
 
-using TagNamesAndValues = TimeSeriesTagNamesAndValues;
-using TagNamesAndValuesPtr = TimeSeriesTagNamesAndValuesPtr;
-
 /// Removes a specified tag.
 class RemoveTag
 {
 public:
+    static constexpr bool preserves_backing_strings = true;
+
     explicit RemoveTag(const String & tag_to_remove_);
-    TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & old_tags) const;
+    TimeSeriesTagViews operator()(TimeSeriesTagViews old_tags, Arena & arena) const;
 
 private:
     std::string_view tag_to_remove;
@@ -32,22 +32,26 @@ private:
 class RemoveTags
 {
 public:
+    static constexpr bool preserves_backing_strings = true;
+
     explicit RemoveTags(const Strings & tags_to_remove_);
-    TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & old_tags) const;
+    TimeSeriesTagViews operator()(TimeSeriesTagViews old_tags, Arena & arena) const;
 
 private:
-    UnorderedSetWithMemoryTracking<std::string_view> tags_to_remove;
+    VectorWithMemoryTracking<std::string_view> tags_to_remove;
 };
 
 /// Removes all tags except specified ones.
 class RemoveAllTagsExcept
 {
 public:
+    static constexpr bool preserves_backing_strings = true;
+
     explicit RemoveAllTagsExcept(const Strings & tags_to_keep_);
-    TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & old_tags) const;
+    TimeSeriesTagViews operator()(TimeSeriesTagViews old_tags, Arena & arena) const;
 
 private:
-    UnorderedSetWithMemoryTracking<std::string_view> tags_to_keep;
+    VectorWithMemoryTracking<std::string_view> tags_to_keep;
 };
 
 /// Copies a specified tag from `src_tags` to `dest_tags`, replacing its previous value in `dest_tags`.
@@ -55,8 +59,10 @@ private:
 class CopyTag
 {
 public:
+    static constexpr bool preserves_backing_strings = false;
+
     explicit CopyTag(const String & tag_to_copy_);
-    TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & dest_tags, const TagNamesAndValuesPtr & src_tags) const;
+    TimeSeriesTagViews operator()(TimeSeriesTagViews dest_tags, TimeSeriesTagViews src_tags, Arena & arena) const;
 
 private:
     std::string_view tag_to_copy;
@@ -67,12 +73,13 @@ private:
 class CopyTags
 {
 public:
+    static constexpr bool preserves_backing_strings = false;
+
     explicit CopyTags(const Strings & tags_to_copy_);
-    TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & dest_tags, const TagNamesAndValuesPtr & src_tags);
+    TimeSeriesTagViews operator()(TimeSeriesTagViews dest_tags, TimeSeriesTagViews src_tags, Arena & arena);
 
 private:
     VectorWithMemoryTracking<std::pair<std::string_view, std::string_view>> tags_to_copy;
-    UnorderedMapWithMemoryTracking<std::string_view, size_t> positions_in_tags_to_copy;
     size_t num_tags_to_copy;
 };
 
@@ -81,8 +88,10 @@ private:
 class JoinTags
 {
 public:
+    static constexpr bool preserves_backing_strings = false;
+
     JoinTags(const String & dest_tag_, const String & separator_, const Strings & src_tags_);
-    TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & old_tags);
+    TimeSeriesTagViews operator()(TimeSeriesTagViews old_tags, Arena & arena);
 
 private:
     std::string_view dest_tag;
@@ -99,8 +108,10 @@ private:
 class ReplaceTag
 {
 public:
+    static constexpr bool preserves_backing_strings = false;
+
     ReplaceTag(const String & dest_tag_, const String & replacement_, const String & src_tag_, const String & regex_);
-    TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & old_tags);
+    TimeSeriesTagViews operator()(TimeSeriesTagViews old_tags, Arena & arena);
 
 private:
     /// Parses a replacement pattern using the same rules as Prometheus label_replace() function:
