@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/re2.h>
 #include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
@@ -36,7 +35,7 @@ public:
     TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & old_tags) const;
 
 private:
-    UnorderedSetWithMemoryTracking<std::string_view> tags_to_remove;
+    VectorWithMemoryTracking<std::string_view> tags_to_remove;
 };
 
 /// Removes all tags except specified ones.
@@ -47,7 +46,7 @@ public:
     TagNamesAndValuesPtr operator()(const TagNamesAndValuesPtr & old_tags) const;
 
 private:
-    UnorderedSetWithMemoryTracking<std::string_view> tags_to_keep;
+    VectorWithMemoryTracking<std::string_view> tags_to_keep;
 };
 
 /// Copies a specified tag from `src_tags` to `dest_tags`, replacing its previous value in `dest_tags`.

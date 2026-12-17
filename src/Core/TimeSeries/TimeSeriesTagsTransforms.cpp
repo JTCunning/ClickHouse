@@ -65,6 +65,16 @@ namespace
         chassert(new_tags->size() == new_size);
         return new_tags;
     }
+    VectorWithMemoryTracking<std::string_view> makeSortedUniqueTagNames(const Strings & names)
+    {
+        VectorWithMemoryTracking<std::string_view> res;
+        res.reserve(names.size());
+        for (const auto & name : names)
+            res.emplace_back(name);
+        std::sort(res.begin(), res.end());
+        res.erase(std::unique(res.begin(), res.end()), res.end());
+        return res;
+    }
 }
 
 
@@ -76,20 +86,21 @@ RemoveTag::RemoveTag(const String & tag_to_remove_)
 TagNamesAndValuesPtr RemoveTag::operator()(const TagNamesAndValuesPtr & old_tags) const
 {
     size_t old_size = old_tags->size();
-    size_t remove_pos = static_cast<size_t>(-1);
-
-    for (size_t i = 0; i != old_size; ++i)
-    {
-        const auto & tag_name = (*old_tags)[i].first;
-        if (tag_name == tag_to_remove)
-        {
-            remove_pos = i;
-            break;
-        }
-    }
-
-    if (remove_pos == static_cast<size_t>(-1))
+    if (old_size == 0)
         return old_tags;
+
+    size_t remove_pos = 0;
+    if ((*old_tags)[0].first != tag_to_remove)
+    {
+        auto it = std::lower_bound(
+            old_tags->begin() + 1,
+            old_tags->end(),
+            tag_to_remove,
+            [](const std::pair<String, String> & tag, std::string_view name) { return tag.first < name; });
+        if (it == old_tags->end() || it->first != tag_to_remove)
+            return old_tags;
+        remove_pos = static_cast<size_t>(it - old_tags->begin());
+    }
 
     auto new_tags = std::make_shared<TagNamesAndValues>();
     new_tags->reserve(old_size - 1);
@@ -104,75 +115,111 @@ TagNamesAndValuesPtr RemoveTag::operator()(const TagNamesAndValuesPtr & old_tags
 
 
 RemoveTags::RemoveTags(const Strings & tags_to_remove_)
-    : tags_to_remove(tags_to_remove_.begin(), tags_to_remove_.end())
+    : tags_to_remove(makeSortedUniqueTagNames(tags_to_remove_))
 {
 }
 
 TagNamesAndValuesPtr RemoveTags::operator()(const TagNamesAndValuesPtr & old_tags) const
 {
-    size_t old_size = old_tags->size();
-    size_t remove_pos = static_cast<size_t>(-1);
+    const size_t old_size = old_tags->size();
+    const size_t remove_size = tags_to_remove.size();
+    if (old_size == 0 || remove_size == 0)
+        return old_tags;
 
-    for (size_t i = 0; i != old_size; ++i)
+    size_t i = 0;
+    size_t j = 0;
+    while (i < old_size && j < remove_size)
     {
-        const auto & tag_name = (*old_tags)[i].first;
-        if (tags_to_remove.contains(tag_name))
-        {
-            remove_pos = i;
+        int cmp = (*old_tags)[i].first.compare(tags_to_remove[j]);
+        if (cmp < 0)
+            ++i;
+        else if (cmp > 0)
+            ++j;
+        else
             break;
-        }
     }
 
-    if (remove_pos == static_cast<size_t>(-1))
+    if (i == old_size || j == remove_size)
         return old_tags;
 
     auto new_tags = std::make_shared<TagNamesAndValues>();
     new_tags->reserve(old_size - 1);
-    new_tags->assign(old_tags->begin(), old_tags->begin() + remove_pos);
+    new_tags->assign(old_tags->begin(), old_tags->begin() + i);
 
-    for (size_t i = remove_pos + 1; i != old_size; ++i)
+    ++i;
+    ++j;
+    while (i < old_size && j < remove_size)
     {
-        const auto & tag_name_and_value = (*old_tags)[i];
-        if (!tags_to_remove.contains(tag_name_and_value.first))
-            new_tags->emplace_back(tag_name_and_value);
+        int cmp = (*old_tags)[i].first.compare(tags_to_remove[j]);
+        if (cmp < 0)
+            new_tags->emplace_back((*old_tags)[i++]);
+        else if (cmp > 0)
+            ++j;
+        else
+        {
+            ++i;
+            ++j;
+        }
     }
+
+    if (i < old_size)
+        new_tags->insert(new_tags->end(), old_tags->begin() + i, old_tags->end());
 
     return new_tags;
 }
 
 
 RemoveAllTagsExcept::RemoveAllTagsExcept(const Strings & tags_to_keep_)
-    : tags_to_keep(tags_to_keep_.begin(), tags_to_keep_.end())
+    : tags_to_keep(makeSortedUniqueTagNames(tags_to_keep_))
 {
 }
 
 TagNamesAndValuesPtr RemoveAllTagsExcept::operator()(const TagNamesAndValuesPtr & old_tags) const
 {
-    size_t old_size = old_tags->size();
-    size_t remove_pos = static_cast<size_t>(-1);
+    const size_t old_size = old_tags->size();
+    if (old_size == 0)
+        return old_tags;
 
-    for (size_t i = 0; i != old_size; ++i)
+    const size_t keep_size = tags_to_keep.size();
+    if (keep_size == 0)
+        return std::make_shared<TagNamesAndValues>();
+
+    size_t i = 0;
+    size_t j = 0;
+    while (i < old_size && j < keep_size)
     {
-        const auto & tag_name = (*old_tags)[i].first;
-        if (!tags_to_keep.contains(tag_name))
-        {
-            remove_pos = i;
+        int cmp = (*old_tags)[i].first.compare(tags_to_keep[j]);
+        if (cmp < 0)
             break;
+        if (cmp > 0)
+            ++j;
+        else
+        {
+            ++i;
+            ++j;
         }
     }
 
-    if (remove_pos == static_cast<size_t>(-1))
+    if (i == old_size)
         return old_tags;
 
     auto new_tags = std::make_shared<TagNamesAndValues>();
-    new_tags->reserve(old_size - 1);
-    new_tags->assign(old_tags->begin(), old_tags->begin() + remove_pos);
+    new_tags->reserve(std::min(old_size - 1, keep_size));
+    new_tags->assign(old_tags->begin(), old_tags->begin() + i);
 
-    for (size_t i = remove_pos + 1; i != old_size; ++i)
+    ++i;
+    while (i < old_size && j < keep_size)
     {
-        const auto & tag_name_and_value = (*old_tags)[i];
-        if (tags_to_keep.contains(tag_name_and_value.first))
-            new_tags->emplace_back(tag_name_and_value);
+        int cmp = (*old_tags)[i].first.compare(tags_to_keep[j]);
+        if (cmp < 0)
+            ++i;
+        else if (cmp > 0)
+            ++j;
+        else
+        {
+            new_tags->emplace_back((*old_tags)[i++]);
+            ++j;
+        }
     }
 
     return new_tags;
