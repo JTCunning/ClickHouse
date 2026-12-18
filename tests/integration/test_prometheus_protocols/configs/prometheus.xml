@@ -168,6 +168,39 @@
                     <table>default.prometheus_datetime</table>
                 </handler>
             </my_rule_17>
+
+            <!-- OTLP/HTTP metrics ingestion handler (default translation strategy). -->
+            <my_rule_otlp>
+                <url>/v1/metrics</url>
+                <handler>
+                    <type>otlp_write</type>
+                    <table>default.prometheus</table>
+                </handler>
+            </my_rule_otlp>
+
+            <!-- OTLP/HTTP handler with custom translation settings (no suffixes, promote all resource attrs, no scope labels). -->
+            <my_rule_otlp_custom>
+                <url>/otlp_custom/v1/metrics</url>
+                <handler>
+                    <type>otlp_write</type>
+                    <table>default.prometheus</table>
+                    <otlp>
+                        <translation_strategy>UnderscoreEscapingWithoutSuffixes</translation_strategy>
+                        <promote_all_resource_attributes>true</promote_all_resource_attributes>
+                        <ignore_resource_attributes>service.name,service.namespace,service.instance.id</ignore_resource_attributes>
+                        <disable_target_info>true</disable_target_info>
+                        <promote_scope_metadata>false</promote_scope_metadata>
+                    </otlp>
+                </handler>
+            </my_rule_otlp_custom>
+
+            <!-- OTLP/HTTP handler with dynamic table resolution from query parameters. -->
+            <my_rule_otlp_dynamic>
+                <url>/otlp_dynamic/v1/metrics</url>
+                <handler>
+                    <type>otlp_write</type>
+                </handler>
+            </my_rule_otlp_dynamic>
         </handlers>
     </prometheus>
 </clickhouse>
