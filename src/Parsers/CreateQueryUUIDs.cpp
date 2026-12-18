@@ -121,6 +121,10 @@ CreateQueryUUIDs::CreateQueryUUIDs(const ASTCreateQuery & query, bool generate_r
 
                 if (isTimeSeriesTimeRangesTargetEnabled(query, for_restore))
                     generate_target_uuid(ViewTarget::TimeRanges);
+
+                if (isTimeSeriesExemplarsTargetEnabled(query)
+                    || (!query.as_table.empty() && (getTimeSeriesVersion(query) >= TimeSeriesVersion::MIN_WITH_EXEMPLARS_TARGET)))
+                    generate_target_uuid(ViewTarget::Exemplars);
             }
         }
     }

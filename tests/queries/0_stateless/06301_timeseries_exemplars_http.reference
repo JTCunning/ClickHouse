@@ -1,0 +1,65 @@
+-- ON CLUSTER copy gets initiator UUID for v17 and omits EXEMPLARS for v16
+1
+1
+write ts 204
+write ts 204
+write ts_plain 204
+write ts_policy 204
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"test_exemplars","instance":"1","job":"a"},"exemplars":[{"labels":{"trace_id":"t1"},"value":"1","timestamp":1724112000.001},{"labels":{"trace_id":"t2"},"value":"2","timestamp":1724112000.002},{"labels":{"trace_id":"t7"},"value":"3","timestamp":1724112000.003},{"labels":{"trace_id":"tie_a"},"value":"3","timestamp":1724112000.003},{"labels":{"trace_id":"tie_b"},"value":"3","timestamp":1724112000.003},{"labels":{"trace_id":"tie_2"},"value":"3","timestamp":1724112000.003},{"labels":{},"value":"4","timestamp":1724112000.004},{"labels":{"trace_id":"r2"},"value":"6","timestamp":1724112000.007}]},{"seriesLabels":{"__name__":"test_exemplars","job":"b"},"exemplars":[{"labels":{"trace_id":"b1"},"value":"10","timestamp":1724112005}]}]}
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"test_exemplars","instance":"1","job":"a"},"exemplars":[{"labels":{"trace_id":"t2"},"value":"2","timestamp":1724112000.002},{"labels":{"trace_id":"t7"},"value":"3","timestamp":1724112000.003},{"labels":{"trace_id":"tie_a"},"value":"3","timestamp":1724112000.003},{"labels":{"trace_id":"tie_b"},"value":"3","timestamp":1724112000.003},{"labels":{"trace_id":"tie_2"},"value":"3","timestamp":1724112000.003}]}]}
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"other_metric","job":"a"},"exemplars":[{"labels":{"span_id":"s1","trace_id":"c1"},"value":"7.25","timestamp":1724112006}]},{"seriesLabels":{"__name__":"test_exemplars","job":"b"},"exemplars":[{"labels":{"trace_id":"b1"},"value":"10","timestamp":1724112005}]}]}
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"test_exemplars","instance":"1","job":"a"},"exemplars":[{"labels":{},"value":"4","timestamp":1724112000.004},{"labels":{"trace_id":"r2"},"value":"6","timestamp":1724112000.007}]}]}
+200 {"status":"success","data":[]}
+204 
+400 bad_data
+400 bad_data
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"test_exemplars","instance":"1","job":"a"},"exemplars":[{"labels":{"trace_id":"t1"},"value":"1","timestamp":1724112000.001}]}]}
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"day2_only","job":"d"},"exemplars":[{"labels":{"trace_id":"d2"},"value":"8.5","timestamp":1724284800.1}]}]}
+200 {"status":"success","data":[]}
+-- POST query_exemplars
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"test_exemplars","job":"b"},"exemplars":[{"labels":{"trace_id":"b1"},"value":"10","timestamp":1724112005}]}]}
+-- table without exemplars target
+200 {"status":"success","data":[]}
+-- repeated series entries in one request share newest exemplar
+write ts_repeated 204
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"repeated_metric","job":"r"},"exemplars":[{"labels":{"trace_id":"n2"},"value":"2","timestamp":1724112000.002},{"labels":{"trace_id":"n3"},"value":"3","timestamp":1724112000.003}]}]}
+-- entries differing only in empty or duplicate labels share newest exemplar
+write ts_normalized 204
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"normalized_metric","job":"n"},"exemplars":[{"labels":{"trace_id":"n2"},"value":"2","timestamp":1724112000.002},{"labels":{"trace_id":"n3"},"value":"3","timestamp":1724112000.003}]}]}
+-- exemplar-only remote-write entries without samples
+write ts_separate 204
+write ts_separate_plain 204
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"requests","job":"a"},"exemplars":[{"labels":{"trace_id":"a2"},"value":"2","timestamp":1724112000.002}]}]}
+200 {"status":"success","data":[]}
+-- timestamp overflow rejected
+write ts_ns 400
+write ts_ns 400
+200 {"status":"success","data":[]}
+-- RBAC and row policy
+200 {"status":"success","data":[{"seriesLabels":{"__name__":"test_exemplars","job":"b"},"exemplars":[{"labels":{"trace_id":"b1"},"value":"10","timestamp":1724112005}]}]}
+403 forbidden
+400 bad_data
+403 forbidden
+-- grant checked before table lookup
+403 forbidden
+404 not_found
+-- out-of-order exemplars counted: 9
+-- exemplars counted as dropped: 18
+-- inner exemplars table keeps duplicate written by second request
+2024-08-20 00:00:00.001	1	{'trace_id':'t1'}
+2024-08-20 00:00:00.002	2	{'trace_id':'t2'}
+2024-08-20 00:00:00.003	3	{'trace_id':'t7'}
+2024-08-20 00:00:00.003	3	{'trace_id':'tie_2'}
+2024-08-20 00:00:00.003	3	{'trace_id':'tie_a'}
+2024-08-20 00:00:00.003	3	{'trace_id':'tie_b'}
+2024-08-20 00:00:00.004	4	{}
+2024-08-20 00:00:00.004	4	{}
+2024-08-20 00:00:00.007	6	{'trace_id':'r2'}
+2024-08-20 00:00:05.000	10	{'trace_id':'b1'}
+2024-08-20 00:00:06.000	7.25	{'span_id':'s1','trace_id':'c1'}
+2024-08-22 00:00:00.100	8.5	{'trace_id':'d2'}
+-- exemplar-only remote-write series in tags and outer read
+requests
+requests	1	[('2024-08-20 00:00:00.002',2,{'trace_id':'a2'})]
+requests	1	[('2024-08-20 00:00:00.002',2,{'trace_id':'a2'})]
+requests

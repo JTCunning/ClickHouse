@@ -321,6 +321,67 @@ namespace
             throw Exception(ErrorCodes::INCORRECT_DATA, "Got {} {} without a metric name or tags", num_samples, kind);
     }
 
+    const DataTypes & getExemplarElementTypes(const DataTypePtr & exemplars_type)
+    {
+        return typeid_cast<const DataTypeTuple &>(*typeid_cast<const DataTypeArray &>(*exemplars_type).getNestedType()).getElements();
+    }
+
+    const ColumnArray & getExemplarsArrays(const ColumnWithTypeAndName & exemplars_column)
+    {
+        const auto * exemplars_arrays = typeid_cast<const ColumnArray *>(exemplars_column.column.get());
+        const auto * exemplars_tuples = exemplars_arrays ? typeid_cast<const ColumnTuple *>(&exemplars_arrays->getData()) : nullptr;
+        if (!exemplars_tuples || (exemplars_tuples->tupleSize() != 3))
+            throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Expected an array of tuples with 3 elements for the column `{}`, got {}",
+                            exemplars_column.name, exemplars_column.column->getName());
+        return *exemplars_arrays;
+    }
+
+    Block makeExemplarsBlock(
+        const PaddedPODArray<UInt8> & filter,
+        const IColumn & id_column,
+        const DataTypePtr & id_type,
+        const ColumnWithTypeAndName & exemplars_column)
+    {
+        const auto & exemplars_arrays = getExemplarsArrays(exemplars_column);
+        const auto & exemplars_tuples = typeid_cast<const ColumnTuple &>(exemplars_arrays.getData());
+        const auto & offsets = exemplars_arrays.getOffsets();
+        const auto & element_types = getExemplarElementTypes(exemplars_column.type);
+
+        auto out_id = id_type->createColumn();
+        MutableColumns out_columns;
+        for (size_t j = 0; j != 3; ++j)
+            out_columns.push_back(exemplars_tuples.getColumn(j).cloneEmpty());
+
+        size_t id_index = 0;
+        for (size_t i = 0; i < filter.size(); ++i)
+        {
+            const size_t start = (i == 0) ? 0 : offsets[i - 1];
+            const size_t num_exemplars = offsets[i] - start;
+
+            if (!filter[i])
+            {
+                checkNoSamplesWithoutTimeSeries(num_exemplars, "exemplars");
+                continue;
+            }
+
+            if (num_exemplars)
+            {
+                out_id->insertManyFrom(id_column, id_index, num_exemplars);
+                for (size_t j = 0; j != 3; ++j)
+                    out_columns[j]->insertRangeFrom(exemplars_tuples.getColumn(j), start, num_exemplars);
+            }
+
+            ++id_index;
+        }
+
+        Block exemplars_block;
+        exemplars_block.insert(ColumnWithTypeAndName{std::move(out_id), id_type, TimeSeriesColumnNames::ID});
+        exemplars_block.insert(ColumnWithTypeAndName{std::move(out_columns[0]), element_types[0], TimeSeriesColumnNames::Timestamp});
+        exemplars_block.insert(ColumnWithTypeAndName{std::move(out_columns[1]), element_types[1], TimeSeriesColumnNames::Value});
+        exemplars_block.insert(ColumnWithTypeAndName{std::move(out_columns[2]), element_types[2], TimeSeriesColumnNames::Labels});
+        return exemplars_block;
+    }
+
     /// Fills columns id, timestamp, value for the "samples" table of a table storing one sample per row
     /// (tables of earlier versions, see `TimeSeriesSettings::hasBucketedSamples`).
     void fillSamplesColumns(
@@ -1190,11 +1251,13 @@ TimeSeriesSink::TimeSeriesSink(
     /// The `histograms` column exists in tables storing histogram samples only (see TimeSeriesSettings::hasHistogramsInSamples).
     has_histograms_column = time_series_settings->hasHistogramsInSamples();
     insert_histograms = has_histograms_column && is_insert_column(TimeSeriesColumnNames::Histograms);
+    insert_exemplars = time_series_storage.hasTarget(ViewTarget::Exemplars) && is_insert_column(TimeSeriesColumnNames::Exemplars);
 
     insert_tags_and_samples = is_insert_column(TimeSeriesColumnNames::MetricName)
         || is_insert_column(TimeSeriesColumnNames::Tags)
         || is_insert_column(TimeSeriesColumnNames::getOuterSamples(time_series_storage.getVersion()))
-        || insert_histograms;
+        || insert_histograms
+        || insert_exemplars;
 
     insert_metric_families = is_insert_column(TimeSeriesColumnNames::MetricFamily)
         || is_insert_column(TimeSeriesColumnNames::Type)
@@ -1417,6 +1480,17 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
     /// The recent samples table (if any) receives every sample too, but its buckets can have another step.
     if (time_series_storage.hasTarget(ViewTarget::RecentSamples))
         recent_samples_pipeline = createTargetPipeline(ViewTarget::RecentSamples, samples_header);
+
+    if (insert_exemplars)
+    {
+        const auto & exemplar_types = getExemplarElementTypes(getHeader().getByName(TimeSeriesColumnNames::Exemplars).type);
+        Block exemplars_header;
+        exemplars_header.insert(ColumnWithTypeAndName{id_type, TimeSeriesColumnNames::ID});
+        exemplars_header.insert(ColumnWithTypeAndName{exemplar_types[0], TimeSeriesColumnNames::Timestamp});
+        exemplars_header.insert(ColumnWithTypeAndName{exemplar_types[1], TimeSeriesColumnNames::Value});
+        exemplars_header.insert(ColumnWithTypeAndName{exemplar_types[2], TimeSeriesColumnNames::Labels});
+        exemplars_pipeline = createTargetPipeline(ViewTarget::Exemplars, exemplars_header);
+    }
 }
 
 
@@ -1559,14 +1633,19 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         validateTimeSeriesHistograms(*histograms_array, timestamp_type, native_histogram_bucket_limit);
     const TimeSeriesHistogramsColumnsView * const histograms = histograms_view ? &*histograms_view : nullptr;
 
+    const ColumnArray * const exemplars_array
+        = exemplars_pipeline ? &getExemplarsArrays(block.getByName(TimeSeriesColumnNames::Exemplars)) : nullptr;
+    const size_t total_exemplars = exemplars_array ? getTotalSamples(exemplars_array->getOffsets()) : 0;
+
     PaddedPODArray<UInt8> filter;
     size_t num_time_series = findRowsWithMetricNameOrTags(*metric_name_col.column, tags_offsets, filter);
 
     if (!num_time_series)
     {
-        /// All rows have empty metric names and no tags - samples must also be empty.
+        /// All rows have empty metric names and no tags: samples and exemplars must also be empty.
         checkNoSamplesWithoutTimeSeries(total_samples, "samples");
         checkNoSamplesWithoutTimeSeries(total_histograms, "histogram samples");
+        checkNoSamplesWithoutTimeSeries(total_exemplars, "exemplars");
 
         /// Nothing to insert.
         return;
@@ -1585,15 +1664,20 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
     /// Step 2. Make the tags block with the identifiers of the time series.
     Block tags_block = makeTagsBlock(filter, num_time_series, *metric_name_col.column, tags_offsets, tags_keys, tags_values, ts_offsets, ts_timestamps);
 
-    /// The identifiers are also used for the time ranges and the samples blocks below.
+    /// The identifiers are also used for the time ranges, samples, and exemplars blocks below.
     ColumnPtr id_column = tags_block.getByName(TimeSeriesColumnNames::ID).column;
 
-    /// The timestamps of both kinds of samples: used to split a bucketed tags block and to build the time ranges block.
+    /// The timestamps of samples, histograms, and exemplars: used to split a bucketed tags block and to build the time ranges block.
     TimestampsArrays timestamps_arrays;
-    timestamps_arrays.reserve(2);
+    timestamps_arrays.reserve(3);
     timestamps_arrays.push_back({ts_offsets, ts_timestamps});
     if (histograms)
         timestamps_arrays.push_back({*histograms->outer_offsets, histograms->timestamps});
+    if (total_exemplars)
+    {
+        const auto & exemplars_tuples = typeid_cast<const ColumnTuple &>(exemplars_array->getData());
+        timestamps_arrays.push_back({exemplars_array->getOffsets(), exemplars_tuples.getColumn(0)});
+    }
 
     /// Step 3. Push the tags block without the time series already written to the "tags" table.
     const bool has_bucketed_tags = (tags_bucket_step.value != 0);
@@ -1643,6 +1727,13 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
         samples_pipeline->push(std::move(samples_blocks.samples_block));
         if (samples_blocks.recent_samples_block)
             recent_samples_pipeline->push(std::move(*samples_blocks.recent_samples_block));
+    }
+
+    if (exemplars_pipeline && total_exemplars)
+    {
+        Block exemplars_block = makeExemplarsBlock(filter, *id_column, id_type, block.getByName(TimeSeriesColumnNames::Exemplars));
+        if (exemplars_block.rows())
+            exemplars_pipeline->push(std::move(exemplars_block));
     }
 }
 
@@ -1727,6 +1818,8 @@ void TimeSeriesSink::onFinish()
         samples_pipeline->executor->finish();
     if (recent_samples_pipeline)
         recent_samples_pipeline->executor->finish();
+    if (exemplars_pipeline)
+        exemplars_pipeline->executor->finish();
     if (metric_families_pipeline)
     {
         metric_families_pipeline->executor->finish();

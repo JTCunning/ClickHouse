@@ -1,0 +1,61 @@
+-- default off vs opt-in store_exemplars
+exemplars	Array(Tuple(DateTime64(3), Float64, Map(String, String)))
+0
+1
+id	Tuple(UInt64, UUID)	
+timestamp	DateTime64(3)	CODEC(Delta(8), T64, ZSTD(3))
+value	Float64	CODEC(ALP, ZSTD(4))
+labels	Map(LowCardinality(String), String)	
+1
+-- EXEMPLARS clause enables target, pins setting, preserves custom partition and TTL
+1
+1
+-- version boundary and alter rejection
+-- reserved exemplars column name checks
+0
+m	{'__name__':'m','a':'b'}	1	0
+-- CREATE TABLE AS inheritance and version downgrade
+1	1
+1	1
+-- SQL insert and select with exemplar-only series on v17 bucketed tags
+-- bucketed tags table contains exemplar-only series bucket
+only_exemplars	1970-01-02 00:00:00.000
+-- exemplars
+both	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+only_exemplars	[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+only_samples	[]
+-- samples
+both	[('1970-01-01 00:01:40.000',1)]
+both	[('1970-01-02 03:46:40.000',2)]
+only_samples	[('1970-01-01 00:01:40.000',1)]
+-- samples and exemplars
+both	[('1970-01-01 00:01:40.000',1)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+both	[('1970-01-02 03:46:40.000',2)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+only_exemplars	[]	[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+only_samples	[('1970-01-01 00:01:40.000',1)]	[]
+-- without FINAL
+both	[('1970-01-01 00:01:40.000',1)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+both	[('1970-01-02 03:46:40.000',2)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+only_exemplars	[]	[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+only_samples	[('1970-01-01 00:01:40.000',1)]	[]
+-- all columns
+both	{'__name__':'both'}	[('1970-01-01 00:01:40.000',1)]	[]					[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+both	{'__name__':'both'}	[('1970-01-02 03:46:40.000',2)]	[]					[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+only_exemplars	{'__name__':'only_exemplars'}	[]	[]					[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+only_samples	{'__name__':'only_samples'}	[('1970-01-01 00:01:40.000',1)]	[]					[]
+-- with a filter
+only_exemplars	[]	[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+-- with other join algorithms
+both	[('1970-01-01 00:01:40.000',1)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+both	[('1970-01-02 03:46:40.000',2)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+only_exemplars	[]	[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+only_samples	[('1970-01-01 00:01:40.000',1)]	[]
+both	[('1970-01-01 00:01:40.000',1)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+both	[('1970-01-02 03:46:40.000',2)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+only_exemplars	[]	[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+only_samples	[('1970-01-01 00:01:40.000',1)]	[]
+-- copy preserves exemplar-only series
+both	[('1970-01-01 00:01:40.000',1)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+both	[('1970-01-02 03:46:40.000',2)]	[('1970-01-01 00:01:40.000',2,{'trace_id':'b'})]
+only_exemplars	[]	[('1970-01-01 00:01:40.000',1,{'trace_id':'t'})]
+only_samples	[('1970-01-01 00:01:40.000',1)]	[]
