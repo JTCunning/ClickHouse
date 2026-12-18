@@ -8,6 +8,7 @@
 #include <Server/PrometheusRequestHandlerConfig.h>
 #include <Common/AsynchronousMetricsKeyValuesMode.h>
 #include <Common/StringUtils.h>
+#include <Poco/String.h>
 
 #include <algorithm>
 
@@ -168,6 +169,111 @@ namespace
         return res;
     }
 
+    /// Parses an attribute list configured either as child elements (`<attribute>k8s.pod.name</attribute>`)
+    /// or as a comma-separated string (`k8s.pod.name,k8s.namespace.name`).
+    Strings parseOTLPAttributeListFromConfig(const Poco::Util::AbstractConfiguration & config, const String & key)
+    {
+        Strings result;
+        if (!config.has(key))
+            return result;
+
+        Strings child_keys;
+        config.keys(key, child_keys);
+        if (!child_keys.empty())
+        {
+            for (const String & child_key : child_keys)
+            {
+                String val = Poco::trim(config.getString(key + "." + child_key, ""));
+                if (!val.empty())
+                    result.push_back(std::move(val));
+            }
+            return result;
+        }
+
+        const String raw = config.getString(key, "");
+        size_t pos = 0;
+        while (pos < raw.size())
+        {
+            size_t comma = raw.find(',', pos);
+            if (comma == String::npos)
+                comma = raw.size();
+            String val = Poco::trim(raw.substr(pos, comma - pos));
+            if (!val.empty())
+                result.push_back(std::move(val));
+            pos = comma + 1;
+        }
+        return result;
+    }
+
+    void parseOTLPSettingsFromConfig(
+        const Poco::Util::AbstractConfiguration & config, const String & config_prefix, PrometheusRequestHandlerConfig & res)
+    {
+        const String otlp_prefix = config.has(config_prefix + ".otlp") ? (config_prefix + ".otlp") : config_prefix;
+        auto & otlp = res.otlp_settings;
+
+        if (config.has(otlp_prefix + ".translation_strategy"))
+        {
+            try
+            {
+                otlp.translation_strategy = parseOTLPTranslationStrategy(config.getString(otlp_prefix + ".translation_strategy"));
+            }
+            catch (const Exception & e)
+            {
+                throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "{}", e.message());
+            }
+        }
+        if (config.has(otlp_prefix + ".namespace"))
+            otlp.metric_namespace = config.getString(otlp_prefix + ".namespace");
+        else if (config.has(otlp_prefix + ".metric_namespace"))
+            otlp.metric_namespace = config.getString(otlp_prefix + ".metric_namespace");
+
+        otlp.promote_all_resource_attributes = config.getBool(otlp_prefix + ".promote_all_resource_attributes", false);
+        otlp.promote_resource_attributes = parseOTLPAttributeListFromConfig(config, otlp_prefix + ".promote_resource_attributes");
+        otlp.ignore_resource_attributes = parseOTLPAttributeListFromConfig(config, otlp_prefix + ".ignore_resource_attributes");
+        otlp.keep_identifying_resource_attributes = config.getBool(otlp_prefix + ".keep_identifying_resource_attributes", false);
+        otlp.disable_target_info = config.getBool(otlp_prefix + ".disable_target_info", false);
+        otlp.promote_scope_metadata = config.getBool(otlp_prefix + ".promote_scope_metadata", false);
+        otlp.convert_histograms_to_nhcb = config.getBool(otlp_prefix + ".convert_histograms_to_nhcb", false);
+        otlp.label_name_underscore_sanitization = config.getBool(otlp_prefix + ".label_name_underscore_sanitization", true);
+        otlp.label_name_preserve_multiple_underscores = config.getBool(otlp_prefix + ".label_name_preserve_multiple_underscores", true);
+        otlp.lookback_delta_ms = config.getUInt64(otlp_prefix + ".lookback_delta_ms", otlp.lookback_delta_ms);
+
+        if (config.has(otlp_prefix + ".delta_temporality_policy"))
+        {
+            try
+            {
+                otlp.delta_temporality_policy = parseOTLPDeltaTemporalityPolicy(config.getString(otlp_prefix + ".delta_temporality_policy"));
+            }
+            catch (const Exception & e)
+            {
+                throw Exception(ErrorCodes::INVALID_CONFIG_PARAMETER, "{}", e.message());
+            }
+        }
+
+        if (otlp.promote_all_resource_attributes && !otlp.promote_resource_attributes.empty())
+            throw Exception(
+                ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "'promote_all_resource_attributes' and 'promote_resource_attributes' cannot be configured simultaneously");
+        if (!otlp.promote_all_resource_attributes && !otlp.ignore_resource_attributes.empty())
+            throw Exception(
+                ErrorCodes::INVALID_CONFIG_PARAMETER,
+                "'ignore_resource_attributes' cannot be configured unless 'promote_all_resource_attributes' is true");
+    }
+
+    /// Parses a configuration like this:
+    /// <!-- <type>otlp_write</type> (Implied, not actually parsed) -->
+    /// <table>db.time_series_table_name</table>
+    PrometheusRequestHandlerConfig parseOTLPWriteConfig(const Poco::Util::AbstractConfiguration & config, const String & config_prefix)
+    {
+        PrometheusRequestHandlerConfig res;
+        res.type = PrometheusRequestHandlerConfig::Type::OTLPWrite;
+        parseTableNameFromConfig(config, config_prefix, res);
+        parseOTLPSettingsFromConfig(config, config_prefix, res);
+        parseCommonConfig(config, res);
+        parseUserFromConfig(config, config_prefix, res);
+        return res;
+    }
+
     /// Parses a configuration like this:
     /// <!-- <type>api_v1</type> (Implied, not actually parsed) -->
     /// <table>db.time_series_table_name</table>
@@ -176,6 +282,7 @@ namespace
         PrometheusRequestHandlerConfig res;
         res.type = PrometheusRequestHandlerConfig::Type::APIv1;
         parseTableNameFromConfig(config, config_prefix, res);
+        parseOTLPSettingsFromConfig(config, config_prefix, res);
         parseCommonConfig(config, res);
         parseUserFromConfig(config, config_prefix, res);
         return res;
@@ -204,6 +311,8 @@ namespace
             return PrometheusRequestHandlerConfig::Type::Query;
         if (type == "api_v1")
             return PrometheusRequestHandlerConfig::Type::APIv1;
+        if (type == "otlp_write" || type == "otlp")
+            return PrometheusRequestHandlerConfig::Type::OTLPWrite;
 
         throw Exception(
             ErrorCodes::UNKNOWN_ELEMENT_IN_CONFIG, "Unknown type {} is specified in the configuration for a prometheus protocol", full_type);
@@ -233,6 +342,8 @@ namespace
                 return parseQueryConfig(config, config_prefix);
             case PrometheusRequestHandlerConfig::Type::APIv1:
                 return parseAPIv1Config(config, config_prefix);
+            case PrometheusRequestHandlerConfig::Type::OTLPWrite:
+                return parseOTLPWriteConfig(config, config_prefix);
         }
         UNREACHABLE();
     }

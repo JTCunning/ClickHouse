@@ -15,4 +15,9 @@ Int64 timeSeriesTimestampToMilliseconds(Int64 timestamp, UInt32 scale);
 /// Throws `INCORRECT_DATA` if that type can't represent it.
 void insertMillisecondsAsTimeSeriesTimestamp(Int64 timestamp_ms, IColumn & column);
 
+/// Appends a timestamp in nanoseconds since the epoch to a column of the timestamp type of a TimeSeries table.
+/// Truncates sub-unit digits when the column has coarser precision (e.g. `DateTime64(3)` or `DateTime`).
+/// Throws `INCORRECT_DATA` if that type can't represent it.
+void insertNanosecondsAsTimeSeriesTimestamp(UInt64 timestamp_ns, IColumn & column);
+
 }

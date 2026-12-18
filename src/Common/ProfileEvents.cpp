@@ -1686,6 +1686,10 @@ The server successfully detected this situation and will download merged part fr
     M(InterfacePrometheusReceiveBytes, "Number of bytes received through Prometheus interfaces", ValueType::Bytes) \
     M(PrometheusRemoteWriteHistograms, "Number of native histogram samples received through the Prometheus remote-write protocol, including the dropped ones", ValueType::Number) \
     M(PrometheusRemoteWriteDroppedHistograms, "Number of native histogram samples received through the Prometheus remote-write protocol and dropped because the TimeSeries table stores no histograms (its version predates them)", ValueType::Number) \
+    M(OTLPMetricsWriteDroppedExemplars, "Number of exemplars received through the OTLP metrics write protocol and dropped because the TimeSeries table does not store exemplars.", ValueType::Number) \
+    M(OTLPMetricsWriteHistograms, "Number of native histogram samples received through the OTLP metrics write protocol, including the dropped ones", ValueType::Number) \
+    M(OTLPMetricsWriteDroppedHistograms, "Number of native histogram samples received through the OTLP metrics write protocol and dropped because the TimeSeries table stores no histograms (its version predates them)", ValueType::Number) \
+    M(OTLPMetricsWriteRejectedDataPoints, "Number of data points rejected through the OTLP metrics write protocol (for example delta temporality or unsupported histograms)", ValueType::Number) \
     M(TimeSeriesGroupArrayHistogramsAppendOnlyMerges, "Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by appending input arrays that do not overlap in time, in the order of their timestamps, without sorting their samples.", ValueType::Number) \
     M(TimeSeriesGroupArrayHistogramsSortedMerges, "Number of results of the aggregate function timeSeriesGroupArray over histogram samples built by sorting and deduplicating the samples of the input arrays that overlap in time.", ValueType::Number) \
     M(InterfaceInterserverSendBytes, "Number of bytes sent through interserver interfaces", ValueType::Bytes) \

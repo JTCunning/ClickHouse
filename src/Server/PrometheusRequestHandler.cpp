@@ -13,6 +13,7 @@
 #include <base/scope_guard.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
+#include <Poco/Net/MessageHeader.h>
 #include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/FailPoint.h>
@@ -24,11 +25,17 @@
 
 #include <Access/Credentials.h>
 #include <Common/CurrentThread.h>
+#include <Common/PODArray.h>
 #include <Common/StringUtils.h>
 #include <Common/QueryScope.h>
+#include <IO/Deflate/Deflate.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/SnappyBasicReadBuffer.h>
 #include <IO/SnappyBasicWriteBuffer.h>
+#include <IO/ZlibInflatingReadBuffer.h>
 #include <IO/ZstdInflatingReadBuffer.h>
+#include <base/unaligned.h>
+#include <zstd.h>
 #include <IO/Protobuf/ProtobufZeroCopyInputStreamFromReadBuffer.h>
 #include <IO/Protobuf/ProtobufZeroCopyOutputStreamFromWriteBuffer.h>
 #include <Interpreters/Context.h>
@@ -38,16 +45,25 @@
 #include <Server/HTTP/authenticateUserByHTTP.h>
 #include <Server/HTTP/checkHTTPHeader.h>
 #include <Server/HTTP/setReadOnlyIfHTTPMethodIdempotent.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
 #include <Core/Settings.h>
 #include <Parsers/Prometheus/PrometheusQueryTree.h>
+#include <Storages/TimeSeries/OTLPMetricsWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteReadProtocol.h>
 #include <Storages/TimeSeries/PrometheusRemoteWriteProtocol.h>
 #include <Storages/TimeSeries/PrometheusHTTPProtocolAPI.h>
 
-#if USE_PROMETHEUS_PROTOBUFS
+#if USE_PROMETHEUS_PROTOBUFS || USE_OPENTELEMETRY_PROTOBUFS
 #include <google/protobuf/arena.h>
+#endif
+
+#if USE_OPENTELEMETRY_PROTOBUFS
+#include <google/protobuf/io/coded_stream.h>
+#include <google/protobuf/io/zero_copy_stream_impl_lite.h>
+#include <google/protobuf/util/json_util.h>
+#include <google/protobuf/wire_format_lite.h>
 #endif
 
 
@@ -70,6 +86,7 @@ namespace FailPoints
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_DECOMPRESS;
     extern const int CANNOT_WRITE_TO_OSTREAM;
     extern const int FAULT_INJECTED;
     extern const int INCOMPATIBLE_SCHEMA;
@@ -95,6 +112,187 @@ void writePrometheusError(WriteBuffer & out, std::string_view error_type, std::s
     writeChar('}', out);
 }
 
+Int32 httpStatusToGRPCStatusCode(Poco::Net::HTTPResponse::HTTPStatus status)
+{
+    using Poco::Net::HTTPResponse;
+    switch (status)
+    {
+        case HTTPResponse::HTTP_BAD_REQUEST:
+        case HTTPResponse::HTTP_UNSUPPORTED_MEDIA_TYPE:
+            return 3; /// INVALID_ARGUMENT
+        case HTTPResponse::HTTP_UNAUTHORIZED:
+            return 16; /// UNAUTHENTICATED
+        case HTTPResponse::HTTP_FORBIDDEN:
+            return 7; /// PERMISSION_DENIED
+        case HTTPResponse::HTTP_NOT_FOUND:
+            return 5; /// NOT_FOUND
+        case HTTPResponse::HTTP_TOO_MANY_REQUESTS:
+            return 8; /// RESOURCE_EXHAUSTED
+        case HTTPResponse::HTTP_NOT_IMPLEMENTED:
+            return 12; /// UNIMPLEMENTED
+        case HTTPResponse::HTTP_SERVICE_UNAVAILABLE:
+            return 14; /// UNAVAILABLE
+        default:
+            return 13; /// INTERNAL
+    }
+}
+
+String serializeOTLPStatusJSON(Int32 grpc_code, std::string_view message)
+{
+    WriteBufferFromOwnString wb;
+    writeString(R"({"code":)", wb);
+    writeIntText(grpc_code, wb);
+    writeString(R"(,"message":)", wb);
+    writeJSONString(message, wb, getDefaultFormatSettings());
+    writeChar('}', wb);
+    return wb.str();
+}
+
+#if USE_OPENTELEMETRY_PROTOBUFS
+String serializeOTLPStatusProtobuf(Int32 grpc_code, const String & message)
+{
+    String out;
+    {
+        google::protobuf::io::StringOutputStream str_stream(&out);
+        google::protobuf::io::CodedOutputStream coded_stream(&str_stream);
+        if (grpc_code != 0)
+            google::protobuf::internal::WireFormatLite::WriteInt32(1, grpc_code, &coded_stream);
+        if (!message.empty())
+            google::protobuf::internal::WireFormatLite::WriteString(2, message, &coded_stream);
+    }
+    return out;
+}
+
+void drainReadBufferToPODArray(ReadBuffer & in, PODArray<char> & out)
+{
+    while (!in.eof())
+    {
+        const size_t avail = in.available();
+        if (avail == 0)
+            continue;
+        out.insert(in.position(), in.position() + avail);
+        in.position() += avail;
+    }
+}
+
+void readDecompressedOTLPBody(HTTPServerRequest & request, std::string_view content_encoding, PODArray<char> & out)
+{
+    constexpr size_t max_oneshot_bytes = 64ULL << 20;
+    constexpr size_t streaming_inflate_buf_size = 64ULL << 10;
+
+    PODArray<char> compressed;
+    if (request.hasContentLength())
+    {
+        const auto cl = request.getContentLength();
+        if (cl > 0)
+            compressed.reserve(std::min<size_t>(static_cast<size_t>(cl), max_oneshot_bytes));
+    }
+
+    auto stream = request.getStream();
+    drainReadBufferToPODArray(*stream, compressed);
+
+    if (content_encoding.empty() || content_encoding == "identity")
+    {
+        out = std::move(compressed);
+        return;
+    }
+
+    if (content_encoding == "gzip")
+    {
+        if (compressed.empty())
+        {
+            out.clear();
+            return;
+        }
+
+        if (compressed.size() >= 18)
+        {
+            const UInt32 isize = unalignedLoadLittleEndian<UInt32>(compressed.data() + compressed.size() - 4);
+            const size_t max_expected = std::min<size_t>(max_oneshot_bytes, std::max<size_t>(compressed.size() * 64, 1ULL << 20));
+            if (isize <= max_expected)
+            {
+                out.resize(isize);
+                Deflate::Decompressor decompressor;
+                size_t in_used = 0;
+                size_t out_used = 0;
+                const auto res = Deflate::decompress(
+                    decompressor,
+                    Deflate::Format::Gzip,
+                    compressed.data(),
+                    compressed.size(),
+                    out.data(),
+                    out.size(),
+                    &in_used,
+                    &out_used);
+                if (res == Deflate::Result::Success && in_used == compressed.size())
+                {
+                    out.resize(out_used);
+                    return;
+                }
+                if (res == Deflate::Result::BadData)
+                    throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress gzip OTLP request body");
+            }
+        }
+
+        out.clear();
+        ZlibInflatingReadBuffer inflating(
+            std::make_unique<ReadBufferFromMemory>(compressed.data(), compressed.size()),
+            CompressionMethod::Gzip,
+            streaming_inflate_buf_size);
+        drainReadBufferToPODArray(inflating, out);
+        return;
+    }
+
+    if (content_encoding == "deflate")
+    {
+        out.clear();
+        ZlibInflatingReadBuffer inflating(
+            std::make_unique<ReadBufferFromMemory>(compressed.data(), compressed.size()),
+            CompressionMethod::Zlib,
+            streaming_inflate_buf_size);
+        drainReadBufferToPODArray(inflating, out);
+        return;
+    }
+
+    if (content_encoding == "zstd")
+    {
+        if (compressed.empty())
+        {
+            out.clear();
+            return;
+        }
+
+        const UInt64 frame_size = ZSTD_getFrameContentSize(compressed.data(), compressed.size());
+        const size_t frame_compressed_size = ZSTD_findFrameCompressedSize(compressed.data(), compressed.size());
+        if (frame_size != ZSTD_CONTENTSIZE_ERROR
+            && frame_size != ZSTD_CONTENTSIZE_UNKNOWN
+            && !ZSTD_isError(frame_compressed_size)
+            && frame_compressed_size == compressed.size()
+            && frame_size <= max_oneshot_bytes)
+        {
+            out.resize(static_cast<size_t>(frame_size));
+            const size_t decoded = ZSTD_decompress(out.data(), out.size(), compressed.data(), compressed.size());
+            if (ZSTD_isError(decoded))
+                throw Exception(ErrorCodes::ZSTD_DECODER_FAILED, "Cannot decompress zstd OTLP request body: {}", ZSTD_getErrorName(decoded));
+            out.resize(decoded);
+            return;
+        }
+
+        out.clear();
+        ZstdInflatingReadBuffer inflating(
+            std::make_unique<ReadBufferFromMemory>(compressed.data(), compressed.size()),
+            streaming_inflate_buf_size);
+        drainReadBufferToPODArray(inflating, out);
+        return;
+    }
+
+    throw Exception(
+        ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
+        "HTTP header Content-Encoding has unsupported value '{}' (must be empty, 'identity', 'gzip', 'deflate', or 'zstd')",
+        content_encoding);
+}
+#endif
+
 }
 
 /// Base implementation of a prometheus protocol.
@@ -112,6 +310,8 @@ public:
     virtual void handleRequest(HTTPServerRequest & request, HTTPServerResponse & response) = 0;
     virtual void onException() {}
     [[nodiscard]] virtual bool sendsJSONErrors() const { return false; }
+    [[nodiscard]] virtual bool sendsOTLPErrors() const { return false; }
+    [[nodiscard]] virtual bool prefersOTLPJSONResponse() const { return false; }
 
 protected:
     PrometheusRequestHandler & parent() { return parent_ref; }
@@ -901,8 +1101,263 @@ private:
 };
 
 
+/// Implementation of the OTLP/HTTP metrics ingestion protocol (/v1/metrics and /api/v1/otlp/v1/metrics).
+class PrometheusRequestHandler::OTLPWriteImpl : public ImplWithContext
+{
+public:
+    using ImplWithContext::ImplWithContext;
+
+    [[nodiscard]] bool sendsOTLPErrors() const override { return true; }
+    [[nodiscard]] bool prefersOTLPJSONResponse() const override { return prefers_json; }
+
+    void beforeHandlingRequest(HTTPServerRequest & request) override
+    {
+        LOG_DEBUG(log(), "Handling OTLP metrics write request from {}", request.get("User-Agent", ""));
+        chassert(config().type == PrometheusRequestHandlerConfig::Type::OTLPWrite
+            || config().type == PrometheusRequestHandlerConfig::Type::APIv1);
+
+        String media_type;
+        Poco::Net::NameValueCollection parameters;
+        Poco::Net::MessageHeader::splitParameters(request.get("Content-Type", ""), media_type, parameters);
+        prefers_json = (Poco::toLower(Poco::trim(media_type)) == "application/json");
+    }
+
+    bool isSettingLikeParameter(const String & name) override
+    {
+        if (!ImplWithContext::isSettingLikeParameter(name))
+            return false;
+
+        static const NameSet otlp_param_names{
+            "translation_strategy",
+            "metric_namespace",
+            "promote_all_resource_attributes",
+            "promote_resource_attributes",
+            "ignore_resource_attributes",
+            "keep_identifying_resource_attributes",
+            "disable_target_info",
+            "promote_scope_metadata",
+            "convert_histograms_to_nhcb",
+            "label_name_underscore_sanitization",
+            "label_name_preserve_multiple_underscores",
+            "delta_temporality_policy",
+            "lookback_delta_ms",
+        };
+        return !otlp_param_names.contains(name);
+    }
+
+    void handlingRequestWithContext([[maybe_unused]] HTTPServerRequest & request, [[maybe_unused]] HTTPServerResponse & response) override
+    {
+#if USE_OPENTELEMETRY_PROTOBUFS
+        if (request.getMethod() != Poco::Net::HTTPRequest::HTTP_POST)
+        {
+            const String msg = fmt::format("Method '{}' is not allowed for OTLP metrics ingestion; use POST", request.getMethod());
+            const String body = prefers_json ? serializeOTLPStatusJSON(3, msg) : serializeOTLPStatusProtobuf(3, msg);
+            response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_METHOD_NOT_ALLOWED);
+            response.set("Allow", "POST");
+            response.setContentType(prefers_json ? "application/json" : "application/x-protobuf");
+            response.setChunkedTransferEncoding(false);
+            response.setContentLength(body.size());
+            writeString(body, getOutputStream(response));
+            return;
+        }
+
+        const String content_type = request.get("Content-Type", "");
+        String media_type;
+        Poco::Net::NameValueCollection ct_params;
+        Poco::Net::MessageHeader::splitParameters(content_type, media_type, ct_params);
+        media_type = Poco::toLower(Poco::trim(media_type));
+        const bool is_json = (media_type == "application/json");
+        const bool is_protobuf = (media_type == "application/x-protobuf");
+        if (!is_protobuf && !is_json)
+            throw Exception(
+                ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
+                "HTTP header Content-Type has unsupported value '{}' (must be 'application/x-protobuf' or 'application/json')",
+                content_type);
+        prefers_json = is_json;
+
+        const String content_encoding = Poco::toLower(Poco::trim(request.get("Content-Encoding", "")));
+        if (!content_encoding.empty()
+            && content_encoding != "identity"
+            && content_encoding != "gzip"
+            && content_encoding != "deflate"
+            && content_encoding != "zstd")
+            throw Exception(
+                ErrorCodes::UNSUPPORTED_MEDIA_TYPE,
+                "HTTP header Content-Encoding has unsupported value '{}' (must be empty, 'identity', 'gzip', 'deflate', or 'zstd')",
+                content_encoding);
+
+        const OTLPTranslationSettings effective_settings = resolveOTLPSettings();
+
+        auto table = DatabaseCatalog::instance().getTable(getTimeSeriesTableID(), context);
+        OTLPMetricsWriteProtocol protocol{table, context, effective_settings};
+
+        try
+        {
+            PODArray<char> raw_body;
+            readDecompressedOTLPBody(request, content_encoding, raw_body);
+
+            if (is_protobuf)
+            {
+                protocol.parseAndAddProtobuf(std::string_view{raw_body.data(), raw_body.size()});
+            }
+            else
+            {
+                opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceRequest otlp_request;
+                if (!raw_body.empty())
+                {
+                    google::protobuf::util::JsonParseOptions parse_options;
+                    parse_options.ignore_unknown_fields = true;
+                    const auto status = google::protobuf::util::JsonStringToMessage(
+                        std::string_view{raw_body.data(), raw_body.size()}, &otlp_request, parse_options);
+                    if (!status.ok())
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "Cannot parse OTLP JSON ExportMetricsServiceRequest: {}",
+                            std::string_view{status.message().data(), status.message().size()});
+                }
+                protocol.addRequest(otlp_request);
+            }
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() == ErrorCodes::CANNOT_DECOMPRESS || e.code() == ErrorCodes::ZSTD_DECODER_FAILED)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot decode the OTLP request body: {}", e.message());
+            throw;
+        }
+
+        OTLPMetricsWriteProtocol::WriteResult write_result;
+        try
+        {
+            write_result = protocol.finish();
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() == ErrorCodes::TIMEOUT_EXCEEDED)
+                throw Exception(ErrorCodes::PROMETHEUS_REMOTE_WRITE_TIMEOUT, "{}", e.message());
+            throw;
+        }
+
+        opentelemetry::proto::collector::metrics::v1::ExportMetricsServiceResponse otlp_response;
+        if (write_result.rejected_data_points > 0 || !write_result.partial_error_message.empty())
+        {
+            auto * partial = otlp_response.mutable_partial_success();
+            partial->set_rejected_data_points(static_cast<Int64>(write_result.rejected_data_points));
+            partial->set_error_message(write_result.partial_error_message);
+        }
+
+        String response_body;
+        if (is_protobuf)
+        {
+            if (!otlp_response.SerializeToString(&response_body))
+                throw Exception(ErrorCodes::CANNOT_WRITE_TO_OSTREAM, "Failed to serialize OTLP ExportMetricsServiceResponse");
+            response.setContentType("application/x-protobuf");
+        }
+        else
+        {
+            google::protobuf::util::JsonPrintOptions print_options;
+            const auto status = google::protobuf::util::MessageToJsonString(otlp_response, &response_body, print_options);
+            if (!status.ok())
+                throw Exception(ErrorCodes::CANNOT_WRITE_TO_OSTREAM, "Failed to serialize OTLP JSON ExportMetricsServiceResponse");
+            response.setContentType("application/json");
+        }
+
+        response.setStatusAndReason(Poco::Net::HTTPResponse::HTTP_OK);
+        response.setChunkedTransferEncoding(false);
+        response.setContentLength(response_body.size());
+        if (!response_body.empty())
+            writeString(response_body, getOutputStream(response));
+#else
+        throw Exception(ErrorCodes::SUPPORT_IS_DISABLED, "OTLP metrics write protocol is disabled");
+#endif
+    }
+
+private:
+    static Strings splitCommaParam(const String & raw)
+    {
+        Strings res;
+        size_t pos = 0;
+        while (pos < raw.size())
+        {
+            size_t comma = raw.find(',', pos);
+            if (comma == String::npos)
+                comma = raw.size();
+            String token = Poco::trim(raw.substr(pos, comma - pos));
+            if (!token.empty())
+                res.push_back(std::move(token));
+            pos = comma + 1;
+        }
+        return res;
+    }
+
+    static bool parseBoolQueryParam(const String & name, const String & value)
+    {
+        static const NameSet true_values{"1", "t", "T", "true", "TRUE", "True"};
+        static const NameSet false_values{"0", "f", "F", "false", "FALSE", "False"};
+        if (true_values.contains(value))
+            return true;
+        if (false_values.contains(value))
+            return false;
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid boolean value '{}' for OTLP parameter '{}'", value, name);
+    }
+
+    OTLPTranslationSettings resolveOTLPSettings()
+    {
+        OTLPTranslationSettings res = config().otlp_settings;
+        if (params->has("translation_strategy"))
+            res.translation_strategy = parseOTLPTranslationStrategy(params->get("translation_strategy"));
+        if (params->has("metric_namespace"))
+            res.metric_namespace = params->get("metric_namespace");
+        if (params->has("promote_all_resource_attributes"))
+            res.promote_all_resource_attributes
+                = parseBoolQueryParam("promote_all_resource_attributes", params->get("promote_all_resource_attributes"));
+        if (params->has("promote_resource_attributes"))
+            res.promote_resource_attributes = splitCommaParam(params->get("promote_resource_attributes"));
+        if (params->has("ignore_resource_attributes"))
+            res.ignore_resource_attributes = splitCommaParam(params->get("ignore_resource_attributes"));
+        if (params->has("keep_identifying_resource_attributes"))
+            res.keep_identifying_resource_attributes
+                = parseBoolQueryParam("keep_identifying_resource_attributes", params->get("keep_identifying_resource_attributes"));
+        if (params->has("disable_target_info"))
+            res.disable_target_info = parseBoolQueryParam("disable_target_info", params->get("disable_target_info"));
+        if (params->has("promote_scope_metadata"))
+            res.promote_scope_metadata = parseBoolQueryParam("promote_scope_metadata", params->get("promote_scope_metadata"));
+        if (params->has("convert_histograms_to_nhcb"))
+            res.convert_histograms_to_nhcb = parseBoolQueryParam("convert_histograms_to_nhcb", params->get("convert_histograms_to_nhcb"));
+        if (params->has("label_name_underscore_sanitization"))
+            res.label_name_underscore_sanitization
+                = parseBoolQueryParam("label_name_underscore_sanitization", params->get("label_name_underscore_sanitization"));
+        if (params->has("label_name_preserve_multiple_underscores"))
+            res.label_name_preserve_multiple_underscores
+                = parseBoolQueryParam("label_name_preserve_multiple_underscores", params->get("label_name_preserve_multiple_underscores"));
+        if (params->has("delta_temporality_policy"))
+            res.delta_temporality_policy = parseOTLPDeltaTemporalityPolicy(params->get("delta_temporality_policy"));
+        if (params->has("lookback_delta_ms"))
+        {
+            UInt64 parsed = 0;
+            const String raw = params->get("lookback_delta_ms");
+            if (!tryParse(parsed, raw.data(), raw.size()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid value '{}' for OTLP parameter 'lookback_delta_ms'", raw);
+            res.lookback_delta_ms = parsed;
+        }
+
+        if (res.promote_all_resource_attributes && !res.promote_resource_attributes.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "'promote_all_resource_attributes' and 'promote_resource_attributes' cannot be set simultaneously");
+        if (!res.promote_all_resource_attributes && !res.ignore_resource_attributes.empty())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "'ignore_resource_attributes' cannot be set unless 'promote_all_resource_attributes' is true");
+
+        return res;
+    }
+
+    bool prefers_json = false;
+};
+
+
 /// Handles all Prometheus "/api/v1" protocols, dispatching each request to the
-/// Write, Read, or Query implementation based on its path.
+/// Write, Read, OTLPWrite, or Query implementation based on its path.
 class PrometheusRequestHandler::APIv1Impl : public Impl
 {
 public:
@@ -911,6 +1366,7 @@ public:
         , write_impl(parent)
         , read_impl(parent)
         , query_impl(parent)
+        , otlp_write_impl(parent)
     {
     }
 
@@ -936,6 +1392,8 @@ public:
     }
 
     [[nodiscard]] bool sendsJSONErrors() const override { return current_impl && current_impl->sendsJSONErrors(); }
+    [[nodiscard]] bool sendsOTLPErrors() const override { return current_impl && current_impl->sendsOTLPErrors(); }
+    [[nodiscard]] bool prefersOTLPJSONResponse() const override { return current_impl && current_impl->prefersOTLPJSONResponse(); }
 
     /// The request URI is recorded before `current_impl` is selected, so the PromQL parameters are hidden for any endpoint.
     [[nodiscard]] bool isQueryTextParameter(const String & name) const override { return query_impl.isQueryTextParameter(name); }
@@ -949,6 +1407,8 @@ private:
         /// Get the decoded URL path (without the query string).
         const String path = Poco::URI(request.getURI()).getPath();
 
+        if (path.ends_with("/otlp/v1/metrics"))
+            return otlp_write_impl;
         if (path.ends_with("/write"))
             return write_impl;
         if (path.ends_with("/read"))
@@ -962,6 +1422,7 @@ private:
     WriteImpl write_impl;
     ReadImpl read_impl;
     QueryImpl query_impl;
+    OTLPWriteImpl otlp_write_impl;
     Impl * current_impl = nullptr;
 };
 
@@ -1006,6 +1467,11 @@ void PrometheusRequestHandler::createImpl()
         case PrometheusRequestHandlerConfig::Type::Query:
         {
             impl = std::make_unique<QueryImpl>(*this);
+            return;
+        }
+        case PrometheusRequestHandlerConfig::Type::OTLPWrite:
+        {
+            impl = std::make_unique<OTLPWriteImpl>(*this);
             return;
         }
         case PrometheusRequestHandlerConfig::Type::APIv1:
@@ -1094,9 +1560,33 @@ void PrometheusRequestHandler::handleRequest(HTTPServerRequest & request, HTTPSe
             WriteBufferFromOwnString json;
             writePrometheusError(json, error_type, status.message);
             message = json.str();
+            getOutputStream(response).cancelWithException(request, status.code, message, compressed_write_buffer.get());
         }
-
-        getOutputStream(response).cancelWithException(request, status.code, message, compressed_write_buffer.get());
+        else if (impl->sendsOTLPErrors() && !response.sent())
+        {
+            const auto http_status = exceptionCodeToHTTPStatus(status.code);
+            const Int32 grpc_code = httpStatusToGRPCStatusCode(http_status);
+            const bool send_json = impl->prefersOTLPJSONResponse();
+            String otlp_body;
+#if USE_OPENTELEMETRY_PROTOBUFS
+            otlp_body = send_json ? serializeOTLPStatusJSON(grpc_code, status.message) : serializeOTLPStatusProtobuf(grpc_code, status.message);
+#else
+            otlp_body = serializeOTLPStatusJSON(grpc_code, status.message);
+#endif
+            response.setStatusAndReason(http_status);
+            response.set("X-ClickHouse-Exception-Code", toString(status.code));
+            response.setContentType(send_json ? "application/json" : "application/x-protobuf");
+            response.setChunkedTransferEncoding(false);
+            response.setContentLength(otlp_body.size());
+            auto & out = getOutputStream(response);
+            out.rejectBufferedDataSave();
+            writeString(otlp_body, out);
+            out.finalize();
+        }
+        else
+        {
+            getOutputStream(response).cancelWithException(request, status.code, message, compressed_write_buffer.get());
+        }
 
         tryCallOnException();
     }

@@ -4,6 +4,7 @@
 
 #include <Core/QualifiedTableName.h>
 #include <Server/HTTPHandler.h>
+#include <Storages/TimeSeries/OTLPMetricsTranslation.h>
 
 
 namespace DB
@@ -17,7 +18,7 @@ struct PrometheusRequestHandlerConfig
         /// Exposes ClickHouse metrics for scraping by Prometheus.
         Metrics,
 
-        /// Handles all Prometheus "/api/v1" protocols including Query, Write, Read.
+        /// Handles all Prometheus "/api/v1" protocols including Query, Write, Read, and OTLPWrite.
         APIv1,
 
         /// Handles the read-only query and metadata endpoints of the Prometheus HTTP API
@@ -30,6 +31,9 @@ struct PrometheusRequestHandlerConfig
 
         /// Handles Prometheus remote-read protocol.
         Read,
+
+        /// Handles OpenTelemetry Protocol (OTLP/HTTP) metrics ingestion.
+        OTLPWrite,
     };
 
     Type type = Type::Metrics;
@@ -46,8 +50,11 @@ struct PrometheusRequestHandlerConfig
     /// Constant labels added to every metric exposed by a handler of type Metrics.
     std::map<String, String> constant_labels;
 
-    /// Settings for types APIv1, Query, Write, Read:
+    /// Settings for types APIv1, Query, Write, Read, OTLPWrite:
     QualifiedTableName time_series_table_name;
+
+    /// Settings for types OTLPWrite and APIv1 (when handling /otlp/v1/metrics):
+    OTLPTranslationSettings otlp_settings;
 
     size_t keep_alive_timeout = 0;
     bool is_stacktrace_enabled = true;

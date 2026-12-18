@@ -60,6 +60,7 @@ private:
     class WriteImpl;
     class ReadImpl;
     class QueryImpl;
+    class OTLPWriteImpl;
     class APIv1Impl;
     std::unique_ptr<Impl> impl;
 
