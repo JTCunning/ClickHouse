@@ -1017,6 +1017,10 @@ if (TARGET ch_contrib::prometheus_protobufs)
     target_link_libraries(dbms PUBLIC ch_contrib::prometheus_protobufs)
 endif()
 
+if (TARGET ch_contrib::opentelemetry_protobufs)
+    target_link_libraries(dbms PUBLIC ch_contrib::opentelemetry_protobufs)
+endif()
+
 
 if (TARGET ch_contrib::google_cloud_cpp)
     target_link_libraries(dbms PUBLIC ch_contrib::google_cloud_cpp)

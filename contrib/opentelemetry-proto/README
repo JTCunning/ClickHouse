@@ -1,0 +1,8 @@
+Files under "opentelemetry/proto/" were downloaded verbatim from the OpenTelemetry Proto repository at tag v1.12.0:
+https://github.com/open-telemetry/opentelemetry-proto/tree/v1.12.0/opentelemetry/proto
+
+Included schemas:
+- opentelemetry/proto/common/v1/common.proto
+- opentelemetry/proto/resource/v1/resource.proto
+- opentelemetry/proto/metrics/v1/metrics.proto
+- opentelemetry/proto/collector/metrics/v1/metrics_service.proto

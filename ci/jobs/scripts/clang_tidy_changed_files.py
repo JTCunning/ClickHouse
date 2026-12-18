@@ -203,6 +203,7 @@ GENERATOR_INPUT_PATHS = {
     # generated `types.pb.h` includes `gogo.pb.h`.
     "contrib/prometheus-protobufs": ("remote.pb.h", "types.pb.h"),
     "contrib/prometheus-protobufs-gogo": ("gogo.pb.h", "remote.pb.h", "types.pb.h"),
+    "contrib/opentelemetry-proto": ("common.pb.h", "resource.pb.h", "metrics.pb.h", "metrics_service.pb.h"),
 }
 # Generator inputs in `contrib` whose generated headers the analyzed code does not
 # include by name, but only through the library's own public headers, and

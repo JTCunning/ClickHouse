@@ -297,6 +297,7 @@ endif ()
 add_contrib (libssh-cmake libssh)
 
 add_contrib (prometheus-protobufs-cmake prometheus-protobufs prometheus-protobufs-gogo)
+add_contrib (opentelemetry-proto-cmake opentelemetry-proto)
 add_contrib (substrait-cmake substrait) # requires: google-protobuf
 add_contrib (antlr4-cpp-runtime-cmake antlr4-cpp-runtime)
 
