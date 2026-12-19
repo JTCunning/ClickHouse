@@ -126,7 +126,7 @@ namespace
         {
         }
 
-        size_t size() const override { return tags_vector.size(); }
+        [[nodiscard]] size_t size() const override { return tags_vector.size(); }
 
         void extractRow(size_t row, TagNameAndValueViewVector & out) const override
         {

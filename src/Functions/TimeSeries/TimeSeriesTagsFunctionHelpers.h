@@ -52,7 +52,7 @@ public:
         const ColumnsWithTypeAndName & arguments,
         size_t start_argument_index);
 
-    size_t size() const override { return num_rows; }
+    [[nodiscard]] size_t size() const override { return num_rows; }
     void extractRow(size_t row, TagNameAndValueViewVector & out) const override;
 
 private:
@@ -78,7 +78,7 @@ private:
         const IColumn * generic_col = nullptr;
 
         explicit StringColumnReader(const IColumn & col);
-        std::string_view get(size_t row) const;
+        [[nodiscard]] std::string_view get(size_t row) const;
     };
 
     std::string_view function_name;

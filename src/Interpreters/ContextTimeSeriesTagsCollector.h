@@ -67,7 +67,7 @@ public:
     {
     public:
         virtual ~ITagRowViewsSource() = default;
-        virtual size_t size() const = 0;
+        [[nodiscard]] virtual size_t size() const = 0;
         virtual void extractRow(size_t row, TagNameAndValueViewVector & out) const = 0;
     };
 
