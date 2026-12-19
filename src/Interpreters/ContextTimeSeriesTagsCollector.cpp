@@ -94,7 +94,7 @@ namespace
 
     size_t shardForTagHash(UInt64 hash) noexcept
     {
-        return static_cast<size_t>(intHash64Impl(hash) >> kShardShift);
+        return static_cast<size_t>(intHash64(hash) >> kShardShift);
     }
 
     size_t shardForIDHash(size_t hash) noexcept
