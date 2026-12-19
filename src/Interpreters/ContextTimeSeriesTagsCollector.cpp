@@ -566,9 +566,8 @@ Group ContextTimeSeriesTagsCollector::allocateGroup(TagNamesAndValuesPtr tags, U
         slab = slabs[slab_idx].load(std::memory_order_relaxed);
         if (!slab)
         {
-            auto owned = std::make_unique<GroupSlot[]>(getSlabCapacity(slab_idx));
-            slab = owned.get();
-            slab_owners[slab_idx] = std::move(owned);
+            slab_owners[slab_idx] = std::make_unique<GroupSlot[]>(getSlabCapacity(slab_idx));
+            slab = slab_owners[slab_idx].get();
             slabs[slab_idx].store(slab, std::memory_order_release);
         }
     }
