@@ -293,12 +293,14 @@ private:
 
     struct alignas(64) GroupShard
     {
+        std::atomic<bool> has_entries{false};
         mutable SharedMutex mutex;
         UnorderedMapWithMemoryTracking<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
     };
 
     struct alignas(64) IDShard
     {
+        std::atomic<bool> has_entries{false};
         mutable SharedMutex mutex;
         std::unique_ptr<IDMap<UInt64>> id_map_uint64 TSA_GUARDED_BY(mutex);
         std::unique_ptr<IDMap<UInt128>> id_map_uint128 TSA_GUARDED_BY(mutex);

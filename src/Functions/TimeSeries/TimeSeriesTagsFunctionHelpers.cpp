@@ -482,14 +482,30 @@ void TagRowViewExtractor::extractRow(size_t row, TagNameAndValueViewVector & out
 {
     out.clear();
 
+    size_t start_offset = 0;
+    size_t end_offset = 0;
     if (has_tags_array)
     {
         size_t array_row = array_is_const ? 0 : row;
         const auto & offsets = *array_offsets;
-        auto start_offset = offsets[static_cast<ssize_t>(array_row) - 1];
-        auto end_offset = offsets[array_row];
-        out.reserve((end_offset - start_offset) + extra_readers.size());
+        start_offset = offsets[static_cast<ssize_t>(array_row) - 1];
+        end_offset = offsets[array_row];
+    }
 
+    out.reserve((end_offset - start_offset) + extra_readers.size());
+
+    for (const auto & [name_reader, value_reader] : extra_readers)
+    {
+        auto tag_name = name_reader.get(row);
+        if (tag_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
+        auto tag_value = value_reader.get(row);
+        if (!tag_value.empty())
+            out.emplace_back(tag_name, tag_value);
+    }
+
+    if (has_tags_array)
+    {
         const auto & name_reader = *array_name_reader;
         const auto & value_reader = *array_value_reader;
         for (size_t j = start_offset; j != end_offset; ++j)
@@ -502,27 +518,23 @@ void TagRowViewExtractor::extractRow(size_t row, TagNameAndValueViewVector & out
                 out.emplace_back(tag_name, tag_value);
         }
     }
-    else if (!extra_readers.empty())
-    {
-        out.reserve(extra_readers.size());
-    }
-
-    for (const auto & [name_reader, value_reader] : extra_readers)
-    {
-        auto tag_name = name_reader.get(row);
-        if (tag_name.empty())
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
-        auto tag_value = value_reader.get(row);
-        if (!tag_value.empty())
-            out.emplace_back(tag_name, tag_value);
-    }
 
     if (out.size() <= 1)
         return;
 
-    if (!std::is_sorted(out.begin(), out.end()))
-        std::sort(out.begin(), out.end());
+    bool strictly_sorted = true;
+    for (size_t k = 1; k != out.size(); ++k)
+    {
+        if (!(out[k - 1].first < out[k].first))
+        {
+            strictly_sorted = false;
+            break;
+        }
+    }
+    if (strictly_sorted)
+        return;
 
+    std::sort(out.begin(), out.end());
     out.erase(std::unique(out.begin(), out.end()), out.end());
 
     auto adjacent = std::adjacent_find(

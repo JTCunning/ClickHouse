@@ -538,6 +538,7 @@ ContextTimeSeriesTagsCollector::ContextTimeSeriesTagsCollector()
     GroupShard & shard = group_shards[shardForTagHash(0)];
     std::lock_guard lock{shard.mutex};
     shard.groups_for_tags.emplace(TagsKey{std::move(no_tags), 0}, group);
+    shard.has_entries.store(true, std::memory_order_relaxed);
 }
 
 
@@ -587,6 +588,7 @@ Group ContextTimeSeriesTagsCollector::getGroupForTagViews(TimeSeriesTagNameAndVa
     UInt64 hash = getTimeSeriesTagsSamplingKey(views);
     GroupShard & shard = group_shards[shardForTagHash(hash)];
 
+    if (shard.has_entries.load(std::memory_order_relaxed))
     {
         SharedLockGuard lock{shard.mutex};
         auto it = shard.groups_for_tags.find(TagsKeyView{views, hash});
@@ -603,6 +605,7 @@ Group ContextTimeSeriesTagsCollector::getGroupForTagViews(TimeSeriesTagNameAndVa
         auto owned_tags = std::make_shared<TagNamesAndValues>(views.begin(), views.end());
         Group new_group = allocateGroup(owned_tags, hash);
         shard.groups_for_tags.emplace(TagsKey{std::move(owned_tags), hash}, new_group);
+        shard.has_entries.store(true, std::memory_order_relaxed);
         return new_group;
     }
 }
@@ -643,25 +646,23 @@ void ContextTimeSeriesTagsCollector::getGroupsForTagViewsBatch(
 
         GroupShard & shard = group_shards[s];
         size_t missing = 0;
+        if (!shard.has_entries.load(std::memory_order_relaxed))
+        {
+            missing = end - begin;
+        }
+        else
         {
             SharedLockGuard lock{shard.mutex};
-            if (shard.groups_for_tags.empty())
+            for (size_t pos = begin; pos != end; ++pos)
             {
-                missing = end - begin;
-            }
-            else
-            {
-                for (size_t pos = begin; pos != end; ++pos)
-                {
-                    size_t idx = order[pos];
-                    const auto & sl = slices[idx];
-                    TimeSeriesTagNameAndValueViews views{flat_views.data() + sl.offset, sl.length};
-                    auto it = shard.groups_for_tags.find(TagsKeyView{views, sl.hash});
-                    if (it != shard.groups_for_tags.end())
-                        out_groups[idx] = it->second;
-                    else
-                        ++missing;
-                }
+                size_t idx = order[pos];
+                const auto & sl = slices[idx];
+                TimeSeriesTagNameAndValueViews views{flat_views.data() + sl.offset, sl.length};
+                auto it = shard.groups_for_tags.find(TagsKeyView{views, sl.hash});
+                if (it != shard.groups_for_tags.end())
+                    out_groups[idx] = it->second;
+                else
+                    ++missing;
             }
         }
 
@@ -670,7 +671,7 @@ void ContextTimeSeriesTagsCollector::getGroupsForTagViewsBatch(
 
         {
             std::lock_guard lock{shard.mutex};
-            shard.groups_for_tags.reserve(shard.groups_for_tags.size() + missing);
+            bool inserted_any = false;
             for (size_t pos = begin; pos != end; ++pos)
             {
                 size_t idx = order[pos];
@@ -690,11 +691,14 @@ void ContextTimeSeriesTagsCollector::getGroupsForTagViewsBatch(
                     Group new_group = allocateGroup(owned_tags, sl.hash);
                     shard.groups_for_tags.emplace(TagsKey{std::move(owned_tags), sl.hash}, new_group);
                     out_groups[idx] = new_group;
+                    inserted_any = true;
                 }
 
                 if (--missing == 0)
                     break;
             }
+            if (inserted_any)
+                shard.has_entries.store(true, std::memory_order_relaxed);
         }
     }
 }
@@ -708,6 +712,7 @@ Group ContextTimeSeriesTagsCollector::getGroupForTags(const TagNamesAndValuesPtr
     UInt64 hash = getTimeSeriesTagsSamplingKey(*tags);
     GroupShard & shard = group_shards[shardForTagHash(hash)];
 
+    if (shard.has_entries.load(std::memory_order_relaxed))
     {
         SharedLockGuard lock{shard.mutex};
         auto it = shard.groups_for_tags.find(TagsKeyRef{tags.get(), hash});
@@ -723,6 +728,7 @@ Group ContextTimeSeriesTagsCollector::getGroupForTags(const TagNamesAndValuesPtr
 
         Group new_group = allocateGroup(tags, hash);
         shard.groups_for_tags.emplace(TagsKey{tags, hash}, new_group);
+        shard.has_entries.store(true, std::memory_order_relaxed);
         return new_group;
     }
 }
@@ -779,23 +785,21 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
 
         GroupShard & shard = group_shards[s];
         size_t missing = 0;
+        if (!shard.has_entries.load(std::memory_order_relaxed))
+        {
+            missing = end - begin;
+        }
+        else
         {
             SharedLockGuard lock{shard.mutex};
-            if (shard.groups_for_tags.empty())
+            for (size_t pos = begin; pos != end; ++pos)
             {
-                missing = end - begin;
-            }
-            else
-            {
-                for (size_t pos = begin; pos != end; ++pos)
-                {
-                    size_t idx = order[pos];
-                    auto it = shard.groups_for_tags.find(TagsKeyRef{tags_vector[idx].get(), hashes[idx]});
-                    if (it != shard.groups_for_tags.end())
-                        res[idx] = it->second;
-                    else
-                        ++missing;
-                }
+                size_t idx = order[pos];
+                auto it = shard.groups_for_tags.find(TagsKeyRef{tags_vector[idx].get(), hashes[idx]});
+                if (it != shard.groups_for_tags.end())
+                    res[idx] = it->second;
+                else
+                    ++missing;
             }
         }
 
@@ -804,7 +808,7 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
 
         {
             std::lock_guard lock{shard.mutex};
-            shard.groups_for_tags.reserve(shard.groups_for_tags.size() + missing);
+            bool inserted_any = false;
             for (size_t pos = begin; pos != end; ++pos)
             {
                 size_t idx = order[pos];
@@ -821,11 +825,14 @@ VectorWithMemoryTracking<Group> ContextTimeSeriesTagsCollector::getGroupForTags(
                     Group new_group = allocateGroup(tags_vector[idx], hashes[idx]);
                     shard.groups_for_tags.emplace(TagsKey{tags_vector[idx], hashes[idx]}, new_group);
                     res[idx] = new_group;
+                    inserted_any = true;
                 }
 
                 if (--missing == 0)
                     break;
             }
+            if (inserted_any)
+                shard.has_entries.store(true, std::memory_order_relaxed);
         }
     }
 
@@ -1075,6 +1082,9 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
             continue;
 
         const IDShard & shard = id_shards[s];
+        if (!shard.has_entries.load(std::memory_order_relaxed))
+            continue;
+
         SharedLockGuard lock{shard.mutex};
         const auto * id_map = shard.tryGetTypedIDMap<IDType>();
         if (!id_map)
@@ -1169,7 +1179,7 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
         IDShard & shard = id_shards[s];
         std::lock_guard lock{shard.mutex};
         auto & id_map = shard.getOrCreateTypedIDMap<IDType>().map;
-        id_map.reserve(id_map.size() + missing_in_shard);
+        bool inserted_any = false;
 
         for (size_t pos = begin; pos != end; ++pos)
         {
@@ -1185,6 +1195,7 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
             if (inserted)
             {
                 it->getMapped() = group;
+                inserted_any = true;
             }
             else if ((it->getMapped() != group) && (i < conflict_row))
             {
@@ -1192,6 +1203,8 @@ void ContextTimeSeriesTagsCollector::storeTagsTyped(
                 conflict_existing_group = it->getMapped();
             }
         }
+        if (inserted_any)
+            shard.has_entries.store(true, std::memory_order_relaxed);
     }
 
     if (conflict_row != num_rows)
@@ -1251,6 +1264,9 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
             continue;
 
         const IDShard & shard = id_shards[s];
+        if (!shard.has_entries.load(std::memory_order_relaxed))
+            continue;
+
         SharedLockGuard lock{shard.mutex};
         if (!shard.generic_id_map)
             continue;
@@ -1346,7 +1362,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
         if (!shard.generic_id_map)
             shard.generic_id_map = std::make_unique<GenericIDMap>();
         auto & generic_map = *shard.generic_id_map;
-        generic_map.map.reserve(generic_map.map.size() + missing_in_shard);
+        bool inserted_any = false;
 
         for (size_t pos = begin; pos != end; ++pos)
         {
@@ -1362,6 +1378,7 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
             if (inserted)
             {
                 it->getMapped() = group;
+                inserted_any = true;
             }
             else if ((it->getMapped() != group) && (i < conflict_row))
             {
@@ -1369,6 +1386,8 @@ void ContextTimeSeriesTagsCollector::storeTagsGeneric(
                 conflict_existing_group = it->getMapped();
             }
         }
+        if (inserted_any)
+            shard.has_entries.store(true, std::memory_order_relaxed);
     }
 
     if (conflict_row != num_rows)
@@ -1444,52 +1463,72 @@ void ContextTimeSeriesTagsCollector::getGroupByIDTyped(
     }
 
     size_t num_runs = run_rows.size();
-    for (size_t s = 0; s != kNumShards; ++s)
-        shard_counts[s + 1] += shard_counts[s];
-
-    auto shard_offsets = shard_counts;
-    VectorWithMemoryTracking<size_t> order(num_runs);
-    for (size_t r = 0; r != num_runs; ++r)
+    if (num_runs <= 32)
     {
-        size_t s = shardForIDHash(run_hashes[r]);
-        order[shard_counts[s]++] = r;
-    }
-
-    size_t missing_row = num_rows;
-    size_t start_shard = (reinterpret_cast<uintptr_t>(&run_rows) >> 6) & (kNumShards - 1);
-
-    for (size_t step = 0; step != kNumShards; ++step)
-    {
-        size_t s = (start_shard + step) & (kNumShards - 1);
-        size_t begin = shard_offsets[s];
-        size_t end = shard_offsets[s + 1];
-        if (begin == end)
-            continue;
-
-        const IDShard & shard = id_shards[s];
-        SharedLockGuard lock{shard.mutex};
-        const auto * id_map = shard.tryGetTypedIDMap<IDType>();
-        if (!id_map)
+        for (size_t r = 0; r != num_runs; ++r)
         {
-            for (size_t pos = begin; pos != end; ++pos)
-                missing_row = std::min(missing_row, run_rows[order[pos]]);
-            continue;
-        }
-
-        for (size_t pos = begin; pos != end; ++pos)
-        {
-            size_t r = order[pos];
             size_t row = run_rows[r];
-            const auto * it = id_map->map.find(id_getter.get(row), run_hashes[r]);
+            size_t h = run_hashes[r];
+            const IDShard & shard = id_shards[shardForIDHash(h)];
+            SharedLockGuard lock{shard.mutex};
+            const auto * id_map = shard.tryGetTypedIDMap<IDType>();
+            if (!id_map)
+                throwUnknownID(id_data, row);
+            const auto * it = id_map->map.find(id_getter.get(row), h);
             if (!it)
-                missing_row = std::min(missing_row, row);
-            else
-                out[row] = it->getMapped();
+                throwUnknownID(id_data, row);
+            out[row] = it->getMapped();
         }
     }
+    else
+    {
+        for (size_t s = 0; s != kNumShards; ++s)
+            shard_counts[s + 1] += shard_counts[s];
 
-    if (missing_row != num_rows)
-        throwUnknownID(id_data, missing_row);
+        auto shard_offsets = shard_counts;
+        VectorWithMemoryTracking<size_t> order(num_runs);
+        for (size_t r = 0; r != num_runs; ++r)
+        {
+            size_t s = shardForIDHash(run_hashes[r]);
+            order[shard_counts[s]++] = r;
+        }
+
+        size_t missing_row = num_rows;
+        size_t start_shard = (reinterpret_cast<uintptr_t>(&run_rows) >> 6) & (kNumShards - 1);
+
+        for (size_t step = 0; step != kNumShards; ++step)
+        {
+            size_t s = (start_shard + step) & (kNumShards - 1);
+            size_t begin = shard_offsets[s];
+            size_t end = shard_offsets[s + 1];
+            if (begin == end)
+                continue;
+
+            const IDShard & shard = id_shards[s];
+            SharedLockGuard lock{shard.mutex};
+            const auto * id_map = shard.tryGetTypedIDMap<IDType>();
+            if (!id_map)
+            {
+                for (size_t pos = begin; pos != end; ++pos)
+                    missing_row = std::min(missing_row, run_rows[order[pos]]);
+                continue;
+            }
+
+            for (size_t pos = begin; pos != end; ++pos)
+            {
+                size_t r = order[pos];
+                size_t row = run_rows[r];
+                const auto * it = id_map->map.find(id_getter.get(row), run_hashes[r]);
+                if (!it)
+                    missing_row = std::min(missing_row, row);
+                else
+                    out[row] = it->getMapped();
+            }
+        }
+
+        if (missing_row != num_rows)
+            throwUnknownID(id_data, missing_row);
+    }
 
     Group cur_group = out[0];
     for (size_t i = 1; i != num_rows; ++i)
