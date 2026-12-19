@@ -86,7 +86,7 @@ private:
     ColumnPtr unwrapped_array_holder;
     bool has_tags_array = false;
     bool array_is_const = false;
-    IColumn::OffsetsView array_offsets;
+    std::optional<IColumn::OffsetsView> array_offsets;
     std::optional<StringColumnReader> array_name_reader;
     std::optional<StringColumnReader> array_value_reader;
     VectorWithMemoryTracking<std::pair<StringColumnReader, StringColumnReader>> extra_readers;

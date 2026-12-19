@@ -440,7 +440,7 @@ TagRowViewExtractor::TagRowViewExtractor(
         if (tuple_col && (tuple_col->tupleSize() == 2))
         {
             has_tags_array = true;
-            array_offsets = array_col->getOffsets();
+            array_offsets.emplace(array_col->getOffsets());
             array_name_reader.emplace(tuple_col->getColumn(0));
             array_value_reader.emplace(tuple_col->getColumn(1));
             valid_array = true;
@@ -485,8 +485,9 @@ void TagRowViewExtractor::extractRow(size_t row, TagNameAndValueViewVector & out
     if (has_tags_array)
     {
         size_t array_row = array_is_const ? 0 : row;
-        auto start_offset = array_offsets[static_cast<ssize_t>(array_row) - 1];
-        auto end_offset = array_offsets[array_row];
+        const auto & offsets = *array_offsets;
+        auto start_offset = offsets[static_cast<ssize_t>(array_row) - 1];
+        auto end_offset = offsets[array_row];
         out.reserve((end_offset - start_offset) + extra_readers.size());
 
         const auto & name_reader = *array_name_reader;
