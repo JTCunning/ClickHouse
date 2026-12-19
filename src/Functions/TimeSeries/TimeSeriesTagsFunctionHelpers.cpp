@@ -9,17 +9,20 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/StringUtils.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
-#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Functions/FunctionHelpers.h>
 #include <base/insertAtEnd.h>
+
+#include <algorithm>
 
 
 namespace DB::ErrorCodes
@@ -330,6 +333,211 @@ namespace
             column.getName(), argument_index + 1, function_name, "UInt64");
     }
 
+}
+
+
+TagRowViewExtractor::StringColumnReader::StringColumnReader(const IColumn & col)
+    : is_fixed_string(isFixedStringColumn(col))
+    , generic_col(&col)
+{
+    if (const auto * plain_str = checkAndGetColumn<ColumnString>(&col))
+    {
+        kind = Kind::PlainString;
+        col_string = plain_str;
+        return;
+    }
+
+    if (const auto * const_col = checkAndGetColumn<ColumnConst>(&col))
+    {
+        kind = Kind::ConstString;
+        const_value = extractStringViewAt(const_col->getDataColumn(), 0, is_fixed_string);
+        return;
+    }
+
+    if (const auto * lc_col = checkAndGetColumn<ColumnLowCardinality>(&col))
+    {
+        if (!lc_col->nestedIsNullable())
+        {
+            if (const auto * dict_str = checkAndGetColumn<ColumnString>(lc_col->getDictionary().getNestedColumn().get()))
+            {
+                col_string = dict_str;
+                const IColumn & indexes = lc_col->getIndexes();
+                if (const auto * idx8 = checkAndGetColumn<ColumnUInt8>(&indexes))
+                {
+                    kind = Kind::LowCardUInt8String;
+                    lc_idx8 = idx8->getData().data();
+                    return;
+                }
+                if (const auto * idx16 = checkAndGetColumn<ColumnUInt16>(&indexes))
+                {
+                    kind = Kind::LowCardUInt16String;
+                    lc_idx16 = idx16->getData().data();
+                    return;
+                }
+                if (const auto * idx32 = checkAndGetColumn<ColumnUInt32>(&indexes))
+                {
+                    kind = Kind::LowCardUInt32String;
+                    lc_idx32 = idx32->getData().data();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+
+std::string_view TagRowViewExtractor::StringColumnReader::get(size_t row) const
+{
+    switch (kind)
+    {
+        case Kind::PlainString:
+            return std::string_view{col_string->getDataAt(row)};
+        case Kind::LowCardUInt8String:
+            return std::string_view{col_string->getDataAt(lc_idx8[row])};
+        case Kind::LowCardUInt16String:
+            return std::string_view{col_string->getDataAt(lc_idx16[row])};
+        case Kind::LowCardUInt32String:
+            return std::string_view{col_string->getDataAt(lc_idx32[row])};
+        case Kind::ConstString:
+            return const_value;
+        case Kind::Generic:
+            return extractStringViewAt(*generic_col, row, is_fixed_string);
+    }
+}
+
+
+TagRowViewExtractor::TagRowViewExtractor(
+    std::string_view function_name_,
+    const ColumnsWithTypeAndName & arguments,
+    size_t start_argument_index)
+    : function_name(function_name_)
+{
+    chassert(start_argument_index < arguments.size());
+    const IColumn * col = arguments[start_argument_index].column.get();
+    num_rows = col->size();
+
+    if (const auto * const_col = checkAndGetColumn<ColumnConst>(col))
+    {
+        array_is_const = true;
+        col = &const_col->getDataColumn();
+    }
+
+    if (const auto * map_col = checkAndGetColumn<ColumnMap>(col))
+        col = &map_col->getNestedColumn();
+
+    if (!checkColumn<ColumnArray>(col) && !checkColumn<ColumnNullable>(col))
+    {
+        unwrapped_array_holder = col->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
+        col = unwrapped_array_holder.get();
+        if (const auto * map_col = checkAndGetColumn<ColumnMap>(col))
+            col = &map_col->getNestedColumn();
+    }
+
+    bool valid_array = false;
+    if (const auto * array_col = checkAndGetColumn<ColumnArray>(col))
+    {
+        const auto * tuple_col = checkAndGetColumn<ColumnTuple>(&array_col->getData());
+        if (tuple_col && (tuple_col->tupleSize() == 2))
+        {
+            has_tags_array = true;
+            array_offsets = array_col->getOffsets();
+            array_name_reader.emplace(tuple_col->getColumn(0));
+            array_value_reader.emplace(tuple_col->getColumn(1));
+            valid_array = true;
+        }
+        else if (checkColumn<ColumnNothing>(&array_col->getData()))
+        {
+            valid_array = true;
+        }
+    }
+    else if (const auto * nullable_col = checkAndGetColumn<ColumnNullable>(col))
+    {
+        if (checkColumn<ColumnNothing>(&nullable_col->getNestedColumn()))
+            valid_array = true;
+    }
+
+    if (!valid_array)
+    {
+        throw Exception(
+            ErrorCodes::ILLEGAL_COLUMN,
+            "Illegal column {} of argument #{} of function {}, it must be {}",
+            arguments[start_argument_index].column->getName(),
+            start_argument_index + 1,
+            function_name,
+            "Array(Tuple(String, String))");
+    }
+
+    if (start_argument_index + 1 < arguments.size())
+    {
+        bool nargs_should_be_odd = (start_argument_index % 2) == 0;
+        chassert((arguments.size() % 2) == nargs_should_be_odd);
+        extra_readers.reserve((arguments.size() - start_argument_index - 1) / 2);
+        for (size_t i = start_argument_index + 1; i < arguments.size(); i += 2)
+            extra_readers.emplace_back(StringColumnReader{*arguments[i].column}, StringColumnReader{*arguments[i + 1].column});
+    }
+}
+
+
+void TagRowViewExtractor::extractRow(size_t row, TagNameAndValueViewVector & out) const
+{
+    out.clear();
+
+    if (has_tags_array)
+    {
+        size_t array_row = array_is_const ? 0 : row;
+        auto start_offset = array_offsets[static_cast<ssize_t>(array_row) - 1];
+        auto end_offset = array_offsets[array_row];
+        out.reserve((end_offset - start_offset) + extra_readers.size());
+
+        const auto & name_reader = *array_name_reader;
+        const auto & value_reader = *array_value_reader;
+        for (size_t j = start_offset; j != end_offset; ++j)
+        {
+            auto tag_name = name_reader.get(j);
+            if (tag_name.empty())
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
+            auto tag_value = value_reader.get(j);
+            if (!tag_value.empty())
+                out.emplace_back(tag_name, tag_value);
+        }
+    }
+    else if (!extra_readers.empty())
+    {
+        out.reserve(extra_readers.size());
+    }
+
+    for (const auto & [name_reader, value_reader] : extra_readers)
+    {
+        auto tag_name = name_reader.get(row);
+        if (tag_name.empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Function {} must not be called with an empty tag name", function_name);
+        auto tag_value = value_reader.get(row);
+        if (!tag_value.empty())
+            out.emplace_back(tag_name, tag_value);
+    }
+
+    if (out.size() <= 1)
+        return;
+
+    if (!std::is_sorted(out.begin(), out.end()))
+        std::sort(out.begin(), out.end());
+
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+
+    auto adjacent = std::adjacent_find(
+        out.begin(),
+        out.end(),
+        [](const auto & left, const auto & right) { return left.first == right.first; });
+    if (adjacent != out.end())
+    {
+        throw Exception(
+            ErrorCodes::BAD_ARGUMENTS,
+            "Found two tags with the same name {} but different values {} and {} while executing function {}",
+            quoteString(adjacent->first),
+            quoteString(adjacent->second),
+            quoteString(std::next(adjacent)->second),
+            function_name);
+    }
 }
 
 

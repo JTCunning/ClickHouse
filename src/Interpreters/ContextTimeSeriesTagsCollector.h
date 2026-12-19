@@ -3,12 +3,19 @@
 #include <Columns/IColumn_fwd.h>
 #include <Common/Arena.h>
 #include <Common/HashTable/HashMap.h>
-#include <Common/SharedMutex.h>
 #include <Common/PODArray_fwd.h>
+#include <Common/SharedMutex.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
+#include <Core/TimeSeries/getTimeSeriesTagsSamplingKey.h>
 #include <Core/Types.h>
 #include <city.h>
+
+#include <array>
+#include <atomic>
+#include <memory>
+#include <mutex>
 
 
 namespace DB
@@ -54,9 +61,19 @@ public:
     /// A sorted list of tags with their values.
     using TagNamesAndValues = TimeSeriesTagNamesAndValues;
     using TagNamesAndValuesPtr = TimeSeriesTagNamesAndValuesPtr;
+    using TagNameAndValueViewVector = VectorWithMemoryTracking<std::pair<std::string_view, std::string_view>>;
+
+    class ITagRowViewsSource
+    {
+    public:
+        virtual ~ITagRowViewsSource() = default;
+        virtual size_t size() const = 0;
+        virtual void extractRow(size_t row, TagNameAndValueViewVector & out) const = 0;
+    };
 
     static String toString(const TagNamesAndValues & tags);
     static String toString(const TagNamesAndValuesPtr & tags);
+    static String toString(TimeSeriesTagNameAndValueViews tags);
 
     /// A group is just an integer.
     using Group = UInt64;
@@ -65,6 +82,7 @@ public:
     /// `id_column` is allowed to be Nullable, in that case rows with NULL identifiers are skipped.
     /// `tags_vector` must contain one element per row of `id_column`.
     void storeTags(const ColumnPtr & id_column, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+    void storeTags(const ColumnPtr & id_column, const ITagRowViewsSource & tags_source);
 
     /// Returns the group assigned to a specified set of tags.
     /// If that set of tags hasn't been added to the collector yet then this functions adds it.
@@ -155,6 +173,18 @@ public:
     VectorWithMemoryTracking<Group> replaceTag(const VectorWithMemoryTracking<Group> & groups, const String & dest_tag, const String & replacement, const String & src_tag, const String & regex);
 
 private:
+    static constexpr size_t kInitialSlabBits = 6;
+    static constexpr size_t kInitialSlabSize = size_t{1} << kInitialSlabBits;
+    static constexpr size_t kMaxSlabs = 64 - kInitialSlabBits + 1;
+    static constexpr size_t kNumShards = 64;
+
+    struct PendingTagSlice
+    {
+        size_t offset;
+        size_t length;
+        UInt64 hash;
+    };
+
     /// Transforms the set of tags assigned to a group using a one-argument function, returns the result group.
     /// If the result set of tags hasn't been added to the collector yet then this functions adds it and assigns a group to it.
     template <typename TransformFunc>
@@ -162,6 +192,12 @@ private:
 
     template <typename TransformFunc>
     VectorWithMemoryTracking<Group> transformTags(const VectorWithMemoryTracking<Group> & groups_, TransformFunc && transform_func);
+
+    template <typename KeepPredicate>
+    Group filterGroupTags(Group group, KeepPredicate && keep_predicate);
+
+    template <typename KeepPredicate>
+    VectorWithMemoryTracking<Group> filterGroupTags(const VectorWithMemoryTracking<Group> & groups_, KeepPredicate && keep_predicate);
 
     /// Transforms the set of tags assigned to a group using a two-arguments function, returns the result group.
     /// If the result set of tags hasn't been added to the collector yet then this functions adds it and assigns a group to it.
@@ -177,28 +213,59 @@ private:
     template <typename TransformFunc2>
     VectorWithMemoryTracking<Group> transformTags2(const VectorWithMemoryTracking<Group> & groups1, const VectorWithMemoryTracking<Group> & groups2, TransformFunc2 && transform_func);
 
-    /// Key for `groups_for_tags`. The hash is computed once in the constructor.
+    /// Key for `groups_for_tags`. The hash is computed once before acquiring shard locks.
     struct TagsKey
     {
         TagNamesAndValuesPtr tags;
-        UInt64 hash; /// hash calculated from `tags`
+        UInt64 hash;
         explicit TagsKey(TagNamesAndValuesPtr tags_);
+        TagsKey(TagNamesAndValuesPtr tags_, UInt64 hash_);
+    };
+
+    struct TagsKeyRef
+    {
+        const TagNamesAndValues * tags;
+        UInt64 hash;
+    };
+
+    struct TagsKeyView
+    {
+        TimeSeriesTagNameAndValueViews tags;
+        UInt64 hash;
     };
 
     struct Hash
     {
-        size_t operator()(const TagsKey & key) const { return key.hash; }
+        using is_transparent = void;
+        size_t operator()(const TagsKey & key) const noexcept { return key.hash; }
+        size_t operator()(const TagsKeyRef & key) const noexcept { return key.hash; }
+        size_t operator()(const TagsKeyView & key) const noexcept { return key.hash; }
     };
 
     struct Equal
     {
-        bool operator()(const TagsKey & left, const TagsKey & right) const;
+        using is_transparent = void;
+        bool operator()(const TagsKey & left, const TagsKey & right) const noexcept;
+        bool operator()(const TagsKey & left, const TagsKeyRef & right) const noexcept;
+        bool operator()(const TagsKeyRef & left, const TagsKey & right) const noexcept;
+        bool operator()(const TagsKey & left, const TagsKeyView & right) const noexcept;
+        bool operator()(const TagsKeyView & left, const TagsKey & right) const noexcept;
     };
 
-    /// Adds a group associated with a specified set of tags.
-    /// If there is such a group already the function returns it.
-    Group tryAddGroupUnlocked(const TagNamesAndValuesPtr & tags) TSA_REQUIRES(mutex);
-    Group tryAddGroupUnlocked(TagsKey && key) TSA_REQUIRES(mutex);
+    struct GroupSlot
+    {
+        TagNamesAndValuesPtr tags;
+        UInt64 sampling_key = 0;
+        std::atomic<bool> published{false};
+    };
+
+    const GroupSlot & getSlot(Group group) const;
+    Group allocateGroup(TagNamesAndValuesPtr tags, UInt64 hash);
+    Group getGroupForTagViews(TimeSeriesTagNameAndValueViews views);
+    void getGroupsForTagViewsBatch(
+        const TagNameAndValueViewVector & flat_views,
+        const VectorWithMemoryTracking<PendingTagSlice> & slices,
+        VectorWithMemoryTracking<Group> & out_groups);
 
     /// Hash for the keys of the typed identifier maps.
     struct IDMapHash
@@ -224,48 +291,58 @@ private:
         Map map;
     };
 
-    /// Returns the typed identifier map with the specified key type.
-    template <typename IDType>
-    IDMap<IDType> & getTypedIDMap() TSA_REQUIRES(mutex);
-    template <typename IDType>
-    const IDMap<IDType> & getTypedIDMap() const TSA_REQUIRES_SHARED(mutex);
+    struct alignas(64) GroupShard
+    {
+        mutable SharedMutex mutex;
+        UnorderedMapWithMemoryTracking<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
+    };
+
+    struct alignas(64) IDShard
+    {
+        mutable SharedMutex mutex;
+        std::unique_ptr<IDMap<UInt64>> id_map_uint64 TSA_GUARDED_BY(mutex);
+        std::unique_ptr<IDMap<UInt128>> id_map_uint128 TSA_GUARDED_BY(mutex);
+        std::unique_ptr<IDMap<std::pair<UInt64, UInt64>>> id_map_pair_uint64_uint64 TSA_GUARDED_BY(mutex);
+        std::unique_ptr<IDMap<std::pair<UInt64, UInt128>>> id_map_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
+        std::unique_ptr<GenericIDMap> generic_id_map TSA_GUARDED_BY(mutex);
+
+        template <typename IDType>
+        const IDMap<IDType> * tryGetTypedIDMap() const TSA_REQUIRES_SHARED(mutex);
+
+        template <typename IDType>
+        IDMap<IDType> & getOrCreateTypedIDMap() TSA_REQUIRES(mutex);
+    };
 
     /// Implementations of storeTags, getGroupByID, getTagsByID for identifier columns
     /// matching one of the typed maps. `IDGetter` extracts the identifier for a specified row.
     template <typename IDGetter>
-    void storeTagsTyped(const IDGetter & id_getter, const IColumn & id_data, const UInt8 * null_map,
-                        size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+    void storeTagsTyped(
+        const IDGetter & id_getter,
+        const IColumn & id_data,
+        const UInt8 * null_map,
+        size_t num_rows_to_store,
+        const ITagRowViewsSource & tags_source);
 
     template <typename IDGetter>
     void getGroupByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
 
-    template <typename IDGetter>
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByIDTyped(const IDGetter & id_getter, const IColumn & id_data, size_t num_rows) const;
-
-    /// Implementations of storeTags, getGroupByID, getTagsByID for identifier columns
+    /// Implementations of storeTags and getGroupByID for identifier columns
     /// which don't match any of the typed maps.
-    void storeTagsGeneric(const IColumn & id_data, const UInt8 * null_map,
-                          size_t num_rows_to_store, const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+    void storeTagsGeneric(
+        const IColumn & id_data,
+        const UInt8 * null_map,
+        size_t num_rows_to_store,
+        const ITagRowViewsSource & tags_source);
 
     void getGroupByIDGeneric(const IColumn & id_data, size_t num_rows, PaddedPODArray<Group> & res) const;
 
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByIDGeneric(const IColumn & id_data, size_t num_rows) const;
+    alignas(64) std::atomic<Group> next_group{0};
+    alignas(64) mutable std::mutex slab_alloc_mutex;
+    std::array<std::unique_ptr<GroupSlot[]>, kMaxSlabs> slab_owners TSA_GUARDED_BY(slab_alloc_mutex);
+    alignas(64) std::array<std::atomic<GroupSlot *>, kMaxSlabs> slabs{};
 
-    mutable SharedMutex mutex;
-
-    VectorWithMemoryTracking<TagNamesAndValuesPtr> groups TSA_GUARDED_BY(mutex);
-
-    /// Sampling key (stable UInt64 hash of tags) for each group.
-    VectorWithMemoryTracking<UInt64> sampling_keys TSA_GUARDED_BY(mutex);
-
-    std::unordered_map<TagsKey, Group, Hash, Equal> groups_for_tags TSA_GUARDED_BY(mutex);
-
-    /// Identifier maps: a typed map per common fixed-size id layout, and the generic map for other id types.
-    IDMap<UInt64> id_map_uint64 TSA_GUARDED_BY(mutex);
-    IDMap<UInt128> id_map_uint128 TSA_GUARDED_BY(mutex);
-    IDMap<std::pair<UInt64, UInt64>> id_map_pair_uint64_uint64 TSA_GUARDED_BY(mutex);
-    IDMap<std::pair<UInt64, UInt128>> id_map_pair_uint64_uint128 TSA_GUARDED_BY(mutex);
-    GenericIDMap generic_id_map TSA_GUARDED_BY(mutex);
+    std::array<GroupShard, kNumShards> group_shards;
+    std::array<IDShard, kNumShards> id_shards;
 };
 
 }

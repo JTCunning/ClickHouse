@@ -48,6 +48,12 @@ public:
     /// This function allows NULLs as a way to specify that some tags don't have values.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
+    /// Read `LowCardinality` tag-name and identifier dictionaries directly without materializing full columns.
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+
+    /// The default value of a `LowCardinality` dictionary is an empty string, which isn't a valid tag name.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Declarative signature — returns the `id` argument as-is, so the
@@ -115,8 +121,8 @@ public:
     {
         if (!tags_collector)
             throw Exception(ErrorCodes::THERE_IS_NO_QUERY, "Function {} can be executed only in a query", name);
-        auto tags_vector = TimeSeriesTagsFunctionHelpers::extractTagNamesAndValuesFromArguments(name, arguments, 1);
-        tags_collector->storeTags(arguments[0].column, tags_vector);
+        TimeSeriesTagsFunctionHelpers::TagRowViewExtractor extractor(name, arguments, 1);
+        tags_collector->storeTags(arguments[0].column, extractor);
         return arguments[0].column;
     }
 

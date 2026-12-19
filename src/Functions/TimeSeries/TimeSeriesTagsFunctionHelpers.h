@@ -1,13 +1,17 @@
 #pragma once
 
+#include <Columns/ColumnArray.h>
 #include <Columns/IColumn_fwd.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
 #include <base/types.h>
-#include <Common/VectorWithMemoryTracking.h>
+
+#include <optional>
 
 
 namespace DB
 {
+    class ColumnString;
     struct ColumnWithTypeAndName;
     using ColumnsWithTypeAndName = VectorWithMemoryTracking<ColumnWithTypeAndName>;
 }
@@ -17,6 +21,7 @@ namespace DB::TimeSeriesTagsFunctionHelpers
 {
 using TagNamesAndValues = ContextTimeSeriesTagsCollector::TagNamesAndValues;
 using TagNamesAndValuesPtr = ContextTimeSeriesTagsCollector::TagNamesAndValuesPtr;
+using TagNameAndValueViewVector = ContextTimeSeriesTagsCollector::TagNameAndValueViewVector;
 using Group = ContextTimeSeriesTagsCollector::Group;
 
 /// Checks the types of specified function arguments containing names and values of tags.
@@ -36,6 +41,56 @@ VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagNamesAndValuesFromArgum
     std::string_view function_name,
     const ColumnsWithTypeAndName & arguments,
     size_t start_argument_index);
+
+/// Streams sorted, deduplicated `(tag_name, tag_value)` string views row by row from function arguments
+/// without materializing `LowCardinality` columns or allocating `String` objects per row.
+class TagRowViewExtractor final : public ContextTimeSeriesTagsCollector::ITagRowViewsSource
+{
+public:
+    TagRowViewExtractor(
+        std::string_view function_name_,
+        const ColumnsWithTypeAndName & arguments,
+        size_t start_argument_index);
+
+    size_t size() const override { return num_rows; }
+    void extractRow(size_t row, TagNameAndValueViewVector & out) const override;
+
+private:
+    struct StringColumnReader
+    {
+        enum class Kind : UInt8
+        {
+            PlainString,
+            LowCardUInt8String,
+            LowCardUInt16String,
+            LowCardUInt32String,
+            ConstString,
+            Generic,
+        };
+
+        Kind kind = Kind::Generic;
+        bool is_fixed_string = false;
+        const ColumnString * col_string = nullptr;
+        const UInt8 * lc_idx8 = nullptr;
+        const UInt16 * lc_idx16 = nullptr;
+        const UInt32 * lc_idx32 = nullptr;
+        std::string_view const_value;
+        const IColumn * generic_col = nullptr;
+
+        explicit StringColumnReader(const IColumn & col);
+        std::string_view get(size_t row) const;
+    };
+
+    std::string_view function_name;
+    size_t num_rows = 0;
+    ColumnPtr unwrapped_array_holder;
+    bool has_tags_array = false;
+    bool array_is_const = false;
+    IColumn::OffsetsView array_offsets;
+    std::optional<StringColumnReader> array_name_reader;
+    std::optional<StringColumnReader> array_value_reader;
+    VectorWithMemoryTracking<std::pair<StringColumnReader, StringColumnReader>> extra_readers;
+};
 
 /// Checks the type of a function argument containing a group.
 /// Group is an integer (UInt64) which is used to identify a set of tags.
