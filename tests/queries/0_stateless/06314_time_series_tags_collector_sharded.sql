@@ -96,20 +96,12 @@ SELECT timeSeriesStoreTags(CAST(NULL, 'Nullable(UInt64)'), [('env', 'prod')]);
 SELECT timeSeriesStoreTags(CAST(NULL, 'Nullable(UInt64)'), [('', 'prod')]); -- { serverError BAD_ARGUMENTS }
 
 SELECT 'conflicting_id_typed:';
-SELECT count()
-FROM
-(
-    SELECT timeSeriesStoreTags(1::UInt64, [('env', if(number = 0, 'prod', 'staging'))]) AS id
-    FROM numbers(2)
-); -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesStoreTags(1::UInt64, [('env', if(number = 0, 'prod', 'staging'))])
+FROM numbers(2); -- { serverError BAD_ARGUMENTS }
 
 SELECT 'conflicting_id_generic:';
-SELECT count()
-FROM
-(
-    SELECT timeSeriesStoreTags((1::UInt64, 'series_a'), [('env', if(number = 0, 'prod', 'dev'))]) AS id
-    FROM numbers(2)
-); -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesStoreTags((1::UInt64, 'series_a'), [('env', if(number = 0, 'prod', 'dev'))])
+FROM numbers(2); -- { serverError BAD_ARGUMENTS }
 
 SELECT 'out_of_bounds_group:';
-SELECT timeSeriesGroupToTags(999999); -- { serverError BAD_ARGUMENTS }
+SELECT timeSeriesGroupToTags(999999::UInt64); -- { serverError BAD_ARGUMENTS }

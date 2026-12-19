@@ -2,10 +2,10 @@
 {'cluster':'cluster-1','region':'region-1'}	0.0625
 {'cluster':'cluster-2','region':'region-0'}	0.075
 {'cluster':'cluster-3','region':'region-1'}	0.0875
-{'cluster':'cluster-0','region':'region-0'}	46.6667
-{'cluster':'cluster-1','region':'region-1'}	46.6667
-{'cluster':'cluster-2','region':'region-0'}	46.6667
-{'cluster':'cluster-3','region':'region-1'}	46.6667
+{'cluster':'cluster-0','region':'region-0'}	26.6667
+{'cluster':'cluster-1','region':'region-1'}	53.3333
+{'cluster':'cluster-2','region':'region-0'}	53.3333
+{'cluster':'cluster-3','region':'region-1'}	53.3333
 5	11.6667
 duplicate_id_same_tags:
 32	4	{'__name__':'metric_dup','env':'prod','tier':'0'}
