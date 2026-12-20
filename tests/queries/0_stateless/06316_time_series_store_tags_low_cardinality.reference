@@ -1,0 +1,29 @@
+default_v16_low_cardinality_tags:
+{'env':'dev'}	15
+{'env':'prod'}	20
+Tuple(UInt64, UUID)
+v10_low_cardinality_uuid_id_pruning:
+Tuple(UInt64, LowCardinality(UUID))
+{'env':'dev'}	2
+{'env':'prod'}	1
+1	1
+uint8_and_uint16_low_cardinality_maps:
+0	{'__name__':'metric_u8','env':'prod','k':'0'}
+1	{'__name__':'metric_u8','env':'prod','k':'1'}
+2	{'__name__':'metric_u8','env':'prod','k':'2'}
+300	0	299
+nullable_and_const_low_cardinality:
+0	{'__name__':'metric_const','env':'prod','opt':'yes','region':'eu'}
+1	{'__name__':'metric_const','env':'prod','region':'eu'}
+2	{'__name__':'metric_const','env':'prod','opt':'yes','region':'eu'}
+low_cardinality_id_and_default_arg_safety:
+42	LowCardinality(UInt64)	{'a':'v'}
+fixed_string_vs_low_cardinality_trailing_zero:
+{'a':'x','b':'y'}	7800
+sorted_unsorted_and_empty_value_dedup:
+{'A_upper':'1','__name__':'m','z_lower':'2'}
+{'a':'2','z':'1'}
+{'a':'b'}
+{'a':'b'}
+{'__name__':'bar','x':'1'}
+error_cases:

@@ -48,6 +48,12 @@ public:
     /// This function allows NULLs as a way to specify that some tags don't have values.
     [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
 
+    /// Read `LowCardinality` tag and identifier dictionaries directly without materializing full columns.
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+
+    /// The default value of a `LowCardinality` dictionary is an empty string, which isn't a valid tag name.
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments() const override { return false; }
+
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Declarative signature — returns the `id` argument as-is, so the
