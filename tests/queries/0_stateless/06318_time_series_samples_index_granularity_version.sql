@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS ts_16;
 DROP TABLE IF EXISTS ts_latest_512;
 DROP TABLE IF EXISTS ts_16_1440;
 DROP TABLE IF EXISTS ts_copy_of_16;
+DROP TABLE IF EXISTS ts_16_copy_of_latest;
 
 CREATE TABLE ts_latest ENGINE = TimeSeries;
 CREATE TABLE ts_16 ENGINE = TimeSeries SETTINGS version = 16;
@@ -18,6 +19,8 @@ CREATE TABLE ts_latest_512 ENGINE = TimeSeries SETTINGS samples_index_granularit
 CREATE TABLE ts_16_1440 ENGINE = TimeSeries SETTINGS version = 16, samples_index_granularity = 1440, recent_samples_index_granularity = 1440;
 -- A table created AS a table of an older version gets the latest version, and with it the latest defaults.
 CREATE TABLE ts_copy_of_16 AS ts_16;
+-- A copy of a latest-version table that asks for version 16 gets the defaults of version 16.
+CREATE TABLE ts_16_copy_of_latest AS ts_latest SETTINGS version = 16;
 
 SELECT '--- the inner samples and recent samples tables ---';
 SELECT t.name,
@@ -34,11 +37,13 @@ DETACH TABLE ts_16;
 DETACH TABLE ts_latest_512;
 DETACH TABLE ts_16_1440;
 DETACH TABLE ts_copy_of_16;
+DETACH TABLE ts_16_copy_of_latest;
 ATTACH TABLE ts_latest;
 ATTACH TABLE ts_16;
 ATTACH TABLE ts_latest_512;
 ATTACH TABLE ts_16_1440;
 ATTACH TABLE ts_copy_of_16;
+ATTACH TABLE ts_16_copy_of_latest;
 
 SELECT '--- after DETACH/ATTACH ---';
 SELECT t.name,
@@ -55,3 +60,4 @@ DROP TABLE ts_16;
 DROP TABLE ts_latest_512;
 DROP TABLE ts_16_1440;
 DROP TABLE ts_copy_of_16;
+DROP TABLE ts_16_copy_of_latest;
