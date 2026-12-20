@@ -1,0 +1,89 @@
+<test>
+    <settings>
+        <allow_experimental_time_series_table>1</allow_experimental_time_series_table>
+    </settings>
+
+    <!-- The remote-write shape: each insert carries one sample of each of many series, so the parts that inserts write
+         hold rows of one sample, and the row limit of a granule, not its byte limit, decides how many values go into
+         each compressed block of the samples and recent samples tables.
+         Fixed UUIDs give the inner tables known names, so merges are stopped only on them. UUIDs need an Atomic database. -->
+    <create_query>CREATE DATABASE IF NOT EXISTS timeseries_insert_small_rows_db ENGINE = Atomic</create_query>
+    <create_query>CREATE TABLE timeseries_insert_small_rows_db.ts UUID '7e5a0000-0000-4000-8000-000000000011' ENGINE = TimeSeries</create_query>
+    <create_query>SYSTEM STOP MERGES timeseries_insert_small_rows_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000011`</create_query>
+    <create_query>SYSTEM STOP MERGES timeseries_insert_small_rows_db.`.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000011`</create_query>
+    <create_query>SYSTEM STOP MERGES timeseries_insert_small_rows_db.`.inner_id.tags.7e5a0000-0000-4000-8000-000000000011`</create_query>
+    <!-- The read side: a narrow selector over unmerged parts of rows of one sample, where larger granules make a point read
+         decompress more rows. -->
+    <create_query>CREATE TABLE timeseries_insert_small_rows_db.ts_read UUID '7e5a0000-0000-4000-8000-000000000012' ENGINE = TimeSeries</create_query>
+    <create_query>SYSTEM STOP MERGES timeseries_insert_small_rows_db.`.inner_id.samples.7e5a0000-0000-4000-8000-000000000012`</create_query>
+    <create_query>SYSTEM STOP MERGES timeseries_insert_small_rows_db.`.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000012`</create_query>
+    <create_query>SYSTEM STOP MERGES timeseries_insert_small_rows_db.`.inner_id.tags.7e5a0000-0000-4000-8000-000000000012`</create_query>
+    <!-- STOP MERGES ignores a missing table, so fail if an inner table that takes inserts is not in the list above. -->
+    <create_query>
+        SELECT throwIf(6 > count() OR countIf(name NOT IN (
+            '.inner_id.samples.7e5a0000-0000-4000-8000-000000000011',
+            '.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000011',
+            '.inner_id.tags.7e5a0000-0000-4000-8000-000000000011',
+            '.inner_id.samples.7e5a0000-0000-4000-8000-000000000012',
+            '.inner_id.recentsamples.7e5a0000-0000-4000-8000-000000000012',
+            '.inner_id.tags.7e5a0000-0000-4000-8000-000000000012')) != 0,
+            'timeseries_insert_small_rows: an inner table name changed, so merges are not stopped on it')
+        FROM system.tables
+        WHERE database = 'timeseries_insert_small_rows_db' AND name LIKE '.inner_id.%' AND name NOT LIKE '.inner_id.metric%'
+    </create_query>
+
+    <!-- Four inserts of 100000 series with one sample each: four unmerged parts in each samples table. -->
+    <fill_query>
+        INSERT INTO timeseries_insert_small_rows_db.ts_read (metric_name, tags, samples)
+        SELECT
+            'metric_' || toString(number % 10),
+            map('instance', toString(number), 'job', 'job_' || toString(number % 100), 'env', 'prod'),
+            [(toDateTime64(toStartOfMinute(now()) - 60 + 1, 3), (sipHash64(number, 1) % 1000000) / 1000)]
+        FROM numbers(100000)
+        SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000
+    </fill_query>
+    <fill_query>
+        INSERT INTO timeseries_insert_small_rows_db.ts_read (metric_name, tags, samples)
+        SELECT
+            'metric_' || toString(number % 10),
+            map('instance', toString(number), 'job', 'job_' || toString(number % 100), 'env', 'prod'),
+            [(toDateTime64(toStartOfMinute(now()) - 120 + 1, 3), (sipHash64(number, 2) % 1000000) / 1000)]
+        FROM numbers(100000)
+        SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000
+    </fill_query>
+    <fill_query>
+        INSERT INTO timeseries_insert_small_rows_db.ts_read (metric_name, tags, samples)
+        SELECT
+            'metric_' || toString(number % 10),
+            map('instance', toString(number), 'job', 'job_' || toString(number % 100), 'env', 'prod'),
+            [(toDateTime64(toStartOfMinute(now()) - 180 + 1, 3), (sipHash64(number, 3) % 1000000) / 1000)]
+        FROM numbers(100000)
+        SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000
+    </fill_query>
+    <fill_query>
+        INSERT INTO timeseries_insert_small_rows_db.ts_read (metric_name, tags, samples)
+        SELECT
+            'metric_' || toString(number % 10),
+            map('instance', toString(number), 'job', 'job_' || toString(number % 100), 'env', 'prod'),
+            [(toDateTime64(toStartOfMinute(now()) - 240 + 1, 3), (sipHash64(number, 4) % 1000000) / 1000)]
+        FROM numbers(100000)
+        SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000
+    </fill_query>
+
+    <!-- 100000 series with one sample each, a second after the start of the previous minute, in one block. About 80 bytes
+         a row, so each insert writes compact parts (below the default min_bytes_for_wide_part), as remote-write inserts do. -->
+    <query>
+        INSERT INTO timeseries_insert_small_rows_db.ts (metric_name, tags, samples)
+        SELECT
+            'metric_' || toString(number % 10),
+            map('instance', toString(number), 'job', 'job_' || toString(number % 100), 'env', 'prod'),
+            [(toDateTime64(toStartOfMinute(now()) - 60 + 1, 3), (sipHash64(number) % 1000000) / 1000)]
+        FROM numbers(100000)
+        SETTINGS max_block_size = 100000, min_insert_block_size_rows = 100000
+    </query>
+
+    <!-- One series out of 100000, its samples of the last hour from the four parts. -->
+    <query>SELECT * FROM prometheusQuery(timeseries_insert_small_rows_db.ts_read, 'last_over_time(metric_0{{instance="10"}}[1h])', now()) FORMAT Null</query>
+
+    <drop_query>DROP DATABASE IF EXISTS timeseries_insert_small_rows_db SYNC</drop_query>
+</test>

@@ -668,16 +668,20 @@ namespace
     }
 
     /// The value of `index_granularity` of an inner samples table generated for `settings`: the `*_index_granularity` setting if set,
-    /// otherwise the default of the setting for a table with buckets of samples (its rows are much bigger than the rows
-    /// of the tables of earlier versions, so the default is smaller), or the default of the earlier versions.
+    /// otherwise its default for the version of the table. A table with buckets of samples has much bigger rows than the tables
+    /// of the earlier versions, so its default is smaller. The parts that inserts and the first merges write hold one or a few
+    /// samples per row, so with 256 rows their granules (and in compact parts the compressed block of each column of a granule)
+    /// stay far below `*_index_granularity_bytes`; since `MIN_WITH_LARGER_SAMPLES_GRANULES` the default is the setting's 1440 instead.
     UInt64 getIndexGranularityFromSettings(const TimeSeriesSettings & settings, ViewTarget::Kind inner_table_kind)
     {
         chassert((inner_table_kind == ViewTarget::Samples) || (inner_table_kind == ViewTarget::RecentSamples));
         const bool is_samples = (inner_table_kind == ViewTarget::Samples);
 
         const auto & setting = settings[is_samples ? TimeSeriesSetting::samples_index_granularity : TimeSeriesSetting::recent_samples_index_granularity];
-        if (setting.isChanged() || settings.hasBucketedSamples())
+        if (setting.isChanged() || (settings[TimeSeriesSetting::version] >= TimeSeriesVersion::MIN_WITH_LARGER_SAMPLES_GRANULES))
             return setting.value;
+        if (settings.hasBucketedSamples())
+            return 256;
         return is_samples ? 32768 : 8192;
     }
 

@@ -223,9 +223,9 @@ namespace
         + ", `min_time` SimpleAggregateFunction(min, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC
         + ", `max_time` SimpleAggregateFunction(max, DateTime64(3))" + DEFAULT_TIMESTAMP_CODEC + DEFAULT_SAMPLES_CODECS + DEFAULT_HISTOGRAMS_CODECS;
     const String DEFAULT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1) ORDER BY (id, bucket) "
-        "SETTINGS index_granularity = 256, index_granularity_bytes = 262144";
+        "SETTINGS index_granularity = 1440, index_granularity_bytes = 262144";
     const String DEFAULT_RECENT_SAMPLES_ENGINE = "AggregatingMergeTree PARTITION BY toStartOfInterval(toDateTime(bucket, 'UTC') - 1, toIntervalHour(5)) ORDER BY (id, bucket) "
-        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
+        "TTL toDateTime(bucket) + toIntervalSecond(345600) SETTINGS index_granularity = 1440, index_granularity_bytes = 131072, ttl_only_drop_parts = 1";
 
     const String DEFAULT_TAGS_INDEX = ", INDEX tags_idx tags TYPE text(tokenizer = 'keyValuePairs') GRANULARITY 100000000";
     const String DEFAULT_TAGS_COLUMNS = "`id` " + DEFAULT_ID_TYPE + " DEFAULT " + DEFAULT_ID_GENERATOR
@@ -952,7 +952,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesEngineSettings)
     /// A declared partition key is kept.
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "SAMPLES"),
-        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 256, index_granularity_bytes = 262144");
+        "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) SETTINGS index_granularity = 1440, index_granularity_bytes = 262144");
 
     /// The samples tables require an aggregating engine: the rows of the same series and bucket are merged.
     for (const String & engine : {"MergeTree", "ReplacingMergeTree", "Memory", "ReplicatedMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}')"})
@@ -962,6 +962,29 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesEngineSettings)
     }
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SAMPLES ENGINE = ReplicatedAggregatingMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}')");
     EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").starts_with("ReplicatedAggregatingMergeTree('/clickhouse/tables/{shard}/ts_samples', '{replica}') ")) << definition;
+}
+
+
+TEST_F(NormalizeTimeSeriesDefinitionTest, SamplesIndexGranularityDependsOnVersion)
+{
+    /// The default `index_granularity` of the samples tables is 1440 rows since `MIN_WITH_LARGER_SAMPLES_GRANULES`, 256 rows
+    /// for the earlier versions with buckets of samples, and the earlier versions keep generating the value they always generated.
+    for (UInt64 version = TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES; version <= TimeSeriesVersion::LATEST; ++version)
+    {
+        const String definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(version));
+        const String granularity = (version >= TimeSeriesVersion::MIN_WITH_LARGER_SAMPLES_GRANULES) ? "1440" : "256";
+        EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").contains(" SETTINGS index_granularity = " + granularity + ", index_granularity_bytes = 262144")) << version;
+        EXPECT_TRUE(extractInnerEngine(definition, "RECENT SAMPLES").contains(" SETTINGS index_granularity = " + granularity + ", index_granularity_bytes = 131072, ")) << version;
+    }
+
+    /// The settings set explicitly win in every version.
+    for (UInt64 version : {TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES, TimeSeriesVersion::LATEST})
+    {
+        const String definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS " + versionSetting(version)
+            + ", samples_index_granularity = 512, recent_samples_index_granularity = 128");
+        EXPECT_TRUE(extractInnerEngine(definition, "SAMPLES").contains(" SETTINGS index_granularity = 512, ")) << version;
+        EXPECT_TRUE(extractInnerEngine(definition, "RECENT SAMPLES").contains(" SETTINGS index_granularity = 128, ")) << version;
+    }
 }
 
 
@@ -981,7 +1004,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, RecentSamplesEngineSettings)
     definition = normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries RECENT SAMPLES ENGINE = AggregatingMergeTree PARTITION BY toYYYYMM(bucket)");
     EXPECT_EQ(extractInnerEngine(definition, "RECENT SAMPLES"),
         "AggregatingMergeTree PARTITION BY toYYYYMM(bucket) ORDER BY (id, bucket) TTL toDateTime(bucket) + toIntervalSecond(345600) "
-        "SETTINGS index_granularity = 256, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
+        "SETTINGS index_granularity = 1440, index_granularity_bytes = 131072, ttl_only_drop_parts = 1");
 
     /// In the earlier versions `bucket` is the start of the bucket: the partition key takes it as is, and the TTL adds the step of the buckets.
     for (UInt64 version = TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES; version < TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS; ++version)
