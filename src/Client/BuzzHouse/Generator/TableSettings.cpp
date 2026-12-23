@@ -1299,6 +1299,7 @@ static std::unordered_map<String, CHSetting> timeSeriesTableSettings = {
     {"samples_partition_by", timeSeriesPartitionBySetting},
     {"store_min_time_and_max_time", trueOrFalseSetting},
     {"store_time_ranges", trueOrFalseSetting},
+    {"tags_bucket_prefill_seconds", timeSeriesSecondsSetting},
     {"tags_bucket_step_seconds", timeSeriesSecondsSetting},
     {"tags_deduplication_cache_expiration_seconds", timeSeriesSecondsSetting},
     {"tags_deduplication_cache_size_bytes", bytesRangeSetting},

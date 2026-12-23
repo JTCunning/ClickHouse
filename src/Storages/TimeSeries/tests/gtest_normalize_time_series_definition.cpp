@@ -1418,6 +1418,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
     /// The step must be positive and not too big.
     EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 0"); }), ErrorCodes::INVALID_SETTING_VALUE);
     EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 4294967296"); }), ErrorCodes::INVALID_SETTING_VALUE);
+    EXPECT_EQ(getExceptionCode([] { normalizeNewTable("CREATE TABLE db.ts ENGINE = TimeSeries SETTINGS tags_bucket_prefill_seconds = 4294967296"); }), ErrorCodes::INVALID_SETTING_VALUE);
 
     /// `tags_partition_by` overrides the partition key of the engine declaration, a declared one is kept if the setting is not set.
     definition = normalizeNewTable(
@@ -1447,7 +1448,7 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
     }), ErrorCodes::INCORRECT_QUERY);
 
     /// The settings of the buckets of the tags table are rejected for the earlier versions.
-    for (const String & setting : {"tags_bucket_step_seconds = 3600", "tags_partition_by = 'toYYYYMM(bucket)'"})
+    for (const String & setting : {"tags_bucket_step_seconds = 3600", "tags_bucket_prefill_seconds = 60", "tags_partition_by = 'toYYYYMM(bucket)'"})
     {
         EXPECT_EQ(getExceptionCode([&]
         {
@@ -1481,8 +1482,9 @@ TEST_F(NormalizeTimeSeriesDefinitionTest, BucketedTags)
     /// A copy pinned to an earlier version drops the `bucket` column, the generated keys of the tags engine
     /// and the settings of the buckets of the tags table.
     definition = normalizeNewTableAs("CREATE TABLE db.copy AS db.src ENGINE = TimeSeries SETTINGS " + earlier_version_setting,
-        normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 3600, tags_partition_by = 'toStartOfWeek(bucket)'"));
+        normalizeNewTable("CREATE TABLE db.src ENGINE = TimeSeries SETTINGS tags_bucket_step_seconds = 3600, tags_bucket_prefill_seconds = 60, tags_partition_by = 'toStartOfWeek(bucket)'"));
     EXPECT_FALSE(definition.contains("tags_bucket_step_seconds")) << definition;
+    EXPECT_FALSE(definition.contains("tags_bucket_prefill_seconds")) << definition;
     EXPECT_FALSE(definition.contains("tags_partition_by")) << definition;
     EXPECT_FALSE(extractInnerColumns(definition, "TAGS").contains("`bucket`")) << definition;
     EXPECT_EQ(extractInnerEngine(definition, "TAGS"), "ReplacingMergeTree PRIMARY KEY metric_name ORDER BY (metric_name, id) SETTINGS index_granularity = 8192");

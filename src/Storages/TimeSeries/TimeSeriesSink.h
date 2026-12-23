@@ -127,6 +127,10 @@ private:
     /// Here zero means a table of an earlier version storing one row per time series.
     Decimal64 tags_bucket_step{0};
 
+    /// The prefill window before a tags bucket boundary with the scale of `timestamp_type`.
+    /// Zero disables opportunistic next-bucket prefill.
+    Decimal64 tags_bucket_prefill{0};
+
     /// See `TimeSeriesSettings::hasEndInclusiveBuckets`.
     bool end_inclusive_buckets = false;
 

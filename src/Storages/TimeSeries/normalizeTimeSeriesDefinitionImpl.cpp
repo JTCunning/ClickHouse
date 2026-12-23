@@ -977,7 +977,7 @@ namespace
         if (new_version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS)
             old_settings.removeSetting("store_time_ranges");
         else
-            old_settings.removeSettings({"tags_bucket_step_seconds", "tags_partition_by"});
+            old_settings.removeSettings({"tags_bucket_step_seconds", "tags_bucket_prefill_seconds", "tags_partition_by"});
 
         /// The settings of the buckets of samples exist from version MIN_WITH_BUCKETED_SAMPLES (see TimeSeriesVersion.h),
         /// so they aren't copied into a table pinned to an earlier version.

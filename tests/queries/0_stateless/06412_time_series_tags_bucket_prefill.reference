@@ -1,0 +1,28 @@
+-- one-shot cold insert near 23:59 UTC does not prefill the next bucket
+2026-01-02 00:00:00.000	50
+-- warm insert before the 1h prefill window writes nothing
+2026-01-02 00:00:00.000	50
+-- warm insert at midpoint of prefill window prefills a strict subset into next bucket
+1	1	1
+-- warm insert at bucket end prefills remaining series, then rollover and straggler write zero rows
+2026-01-02 00:00:00.000	50
+2026-01-03 00:00:00.000	50
+-- ALTER MODIFY SETTING tags_bucket_prefill_seconds = 0 disables prefill without clearing cache
+2026-01-02 00:00:00.000	50
+2026-01-03 00:00:00.000	50
+-- RESET SETTING restores prefill and max_partitions_per_insert_block = 1 suppresses prefill
+0
+2026-01-02 00:00:00.000	50
+2026-01-03 00:00:00.000	50
+2026-01-04 00:00:00.000	50
+-- version 13 start-inclusive buckets prefill smoothly and leave zero rollover writes
+2026-01-01 00:00:00.000	50
+1	1	1
+2026-01-01 00:00:00.000	50
+2026-01-01 01:00:00.000	50
+-- cold-start catch-up cap bounds per-block prefills to series / 32
+2026-01-01 01:00:00.000	2560
+2026-01-01 02:00:00.000	80
+2026-01-01 01:00:00.000	2560
+2026-01-01 02:00:00.000	160
+-- setting validation

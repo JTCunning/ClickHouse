@@ -159,6 +159,26 @@ public:
             cache_policy->set(keys[i], mapped[i]);
     }
 
+    /// Insert or merge several entries under one lock.
+    /// When `keys[i]` is already resident, calls `merge(const Mapped & existing, Mapped & incoming)`
+    /// before storing `mapped[i]`, keeping published `Mapped` objects immutable.
+    template <typename MergeFunc>
+    void upsertMany(const std::vector<Key> & keys, const std::vector<MappedPtr> & mapped, MergeFunc && merge)
+    {
+        [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
+        chassert(keys.size() == mapped.size());
+        std::lock_guard lock(mutex);
+        for (size_t i = 0; i < keys.size(); ++i)
+        {
+            if (mapped[i])
+            {
+                if (auto existing = cache_policy->get(keys[i]))
+                    merge(static_cast<const Mapped &>(*existing), *mapped[i]);
+            }
+            cache_policy->set(keys[i], mapped[i]);
+        }
+    }
+
     /// Which of the keys are in the cache, under one lock. Does not touch the priorities.
     std::vector<bool> containsMany(const std::vector<Key> & keys) const
     {
