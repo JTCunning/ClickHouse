@@ -170,6 +170,7 @@
 #include <Server/KeeperHTTPHandlerFactory.h>
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogHandlerFactory.h>
 #include <Server/ArrowFlight/ArrowFlightServer.h>
+#include <Server/OTAP/createOTAPServer.h>
 #include <Interpreters/AsynchronousInsertQueue.h>
 
 #include <filesystem>
@@ -5030,6 +5031,25 @@ void Server::createServers(
         }
 #endif
 
+#if USE_GRPC
+        if (server_type.shouldStart(ServerType::Type::OTAP)
+            && std::ranges::find(grpc_listen_hosts, listen_host) != grpc_listen_hosts.end())
+        {
+            port_name = "otap_port";
+            createServer(config, listen_host, port_name, listen_try, start_servers, servers, [&](UInt16 port) -> ProtocolServerAdapter
+            {
+                auto address = makeSocketAddress(listen_host, port, &logger());
+                return ProtocolServerAdapter(
+                    listen_host,
+                    port_name,
+                    ServerType::Type::OTAP,
+                    "OTAP metrics protocol: " + address.toString(),
+                    createOTAPServer(*this, address),
+                    true);
+            });
+        }
+#endif
+
         if (server_type.shouldStart(ServerType::Type::TCP_SECURE))
         {
             /// TCP with SSL
@@ -5529,7 +5549,7 @@ void Server::updateServers(
             {
                 const auto & server_listen_hosts =
 #if USE_GRPC || USE_ARROWFLIGHT
-                    (port_name == "grpc_port" || port_name == "arrowflight_port") ? grpc_listen_hosts :
+                    (port_name == "grpc_port" || port_name == "arrowflight_port" || port_name == "otap_port") ? grpc_listen_hosts :
 #endif
                     (port_name == "interserver_http_port" || port_name == "interserver_https_port") ? interserver_listen_hosts :
                     listen_hosts;

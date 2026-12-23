@@ -2655,6 +2655,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "tcp_with_proxy_port",
         "tcp_ssh_port",
         "arrowflight_port",
+        "otap_port",
 
         /// Cluster and replication
         "remote_servers",
@@ -2741,6 +2742,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "remote_url_allow_hosts",
         "http_handlers",
         "arrowflight",
+        "otap",
         "iceberg_rest_catalog",
         "proxy",
         "enable_http_stacktrace",

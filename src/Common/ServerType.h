@@ -20,6 +20,7 @@ public:
         MYSQL,
         GRPC,
         ARROW_FLIGHT,
+        OTAP,
         POSTGRESQL,
         PROMETHEUS,
         CUSTOM,

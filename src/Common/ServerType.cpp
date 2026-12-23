@@ -59,6 +59,7 @@ bool ServerType::shouldStart(Type server_type, const std::string & server_custom
             case Type::INTERSERVER_HTTP:
             case Type::INTERSERVER_HTTPS:
             case Type::ARROW_FLIGHT:
+            case Type::OTAP:
             case Type::ICEBERG_REST_CATALOG:
                 return true;
             default:
@@ -127,6 +128,9 @@ bool ServerType::shouldStop(const std::string & port_name) const
 
     else if (port_name == "arrowflight_port")
         port_type = Type::ARROW_FLIGHT;
+
+    else if (port_name == "otap_port")
+        port_type = Type::OTAP;
 
     else if (port_name == "postgresql_port")
         port_type = Type::POSTGRESQL;
