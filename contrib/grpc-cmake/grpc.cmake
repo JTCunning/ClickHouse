@@ -395,8 +395,8 @@ add_library(grpc
   ${_gRPC_SOURCE_DIR}/src/core/lib/channel/connected_channel.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/channel/promise_based_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/compression/compression.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/compression/compression_internal.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/compression/message_compress.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/compression_internal.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/message_compress.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/debug/trace.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/debug/trace_flags.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/ares_resolver.cc
@@ -907,8 +907,8 @@ add_library(grpc_unsecure
   ${_gRPC_SOURCE_DIR}/src/core/lib/channel/connected_channel.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/channel/promise_based_filter.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/compression/compression.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/compression/compression_internal.cc
-  ${_gRPC_SOURCE_DIR}/src/core/lib/compression/message_compress.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/compression_internal.cc
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/message_compress.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/debug/trace.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/debug/trace_flags.cc
   ${_gRPC_SOURCE_DIR}/src/core/lib/event_engine/ares_resolver.cc

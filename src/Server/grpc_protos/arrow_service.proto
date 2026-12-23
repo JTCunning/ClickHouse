@@ -1,0 +1,81 @@
+syntax = "proto3";
+
+package opentelemetry.proto.experimental.arrow.v1;
+
+service ArrowTracesService {
+  rpc ArrowTraces(stream BatchArrowRecords) returns (stream BatchStatus) {}
+}
+
+service ArrowLogsService {
+  rpc ArrowLogs(stream BatchArrowRecords) returns (stream BatchStatus) {}
+}
+
+service ArrowMetricsService {
+  rpc ArrowMetrics(stream BatchArrowRecords) returns (stream BatchStatus) {}
+}
+
+message BatchArrowRecords {
+  int64 batch_id = 1;
+  repeated ArrowPayload arrow_payloads = 2;
+  bytes headers = 3;
+}
+
+enum ArrowPayloadType {
+  UNKNOWN = 0;
+
+  RESOURCE_ATTRS = 1;
+  SCOPE_ATTRS = 2;
+
+  UNIVARIATE_METRICS = 10;
+  NUMBER_DATA_POINTS = 11;
+  SUMMARY_DATA_POINTS = 12;
+  HISTOGRAM_DATA_POINTS = 13;
+  EXP_HISTOGRAM_DATA_POINTS = 14;
+  NUMBER_DP_ATTRS = 15;
+  SUMMARY_DP_ATTRS = 16;
+  HISTOGRAM_DP_ATTRS = 17;
+  EXP_HISTOGRAM_DP_ATTRS = 18;
+  NUMBER_DP_EXEMPLARS = 19;
+  HISTOGRAM_DP_EXEMPLARS = 20;
+  EXP_HISTOGRAM_DP_EXEMPLARS = 21;
+  NUMBER_DP_EXEMPLAR_ATTRS = 22;
+  HISTOGRAM_DP_EXEMPLAR_ATTRS = 23;
+  EXP_HISTOGRAM_DP_EXEMPLAR_ATTRS = 24;
+  MULTIVARIATE_METRICS = 25;
+  METRIC_ATTRS = 26;
+
+  LOGS = 30;
+  LOG_ATTRS = 31;
+
+  SPANS = 40;
+  SPAN_ATTRS = 41;
+  SPAN_EVENTS = 42;
+  SPAN_LINKS = 43;
+  SPAN_EVENT_ATTRS = 44;
+  SPAN_LINK_ATTRS = 45;
+}
+
+message ArrowPayload {
+  string schema_id = 1;
+  ArrowPayloadType type = 2;
+  bytes record = 3;
+}
+
+message BatchStatus {
+  int64 batch_id = 1;
+  StatusCode status_code = 2;
+  string status_message = 3;
+}
+
+enum StatusCode {
+  OK = 0;
+  CANCELED = 1;
+  INVALID_ARGUMENT = 3;
+  DEADLINE_EXCEEDED = 4;
+  PERMISSION_DENIED = 7;
+  RESOURCE_EXHAUSTED = 8;
+  ABORTED = 10;
+  INTERNAL = 13;
+  UNAVAILABLE = 14;
+  UNAUTHENTICATED = 16;
+}

@@ -1,0 +1,9 @@
+<clickhouse>
+    <otap_port>4319</otap_port>
+    <otap>
+        <promote_scope_metadata>true</promote_scope_metadata>
+        <promote_resource_attributes>
+            <attribute>deployment.environment</attribute>
+        </promote_resource_attributes>
+    </otap>
+</clickhouse>

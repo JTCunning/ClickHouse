@@ -10,6 +10,7 @@ set(CMAKE_CXX_STANDARD 17)
 
 set(_gRPC_SOURCE_DIR "${ClickHouse_SOURCE_DIR}/contrib/grpc")
 set(_gRPC_BINARY_DIR "${ClickHouse_BINARY_DIR}/contrib/grpc")
+include_directories(BEFORE "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 if(TARGET OpenSSL::SSL)
   set(gRPC_USE_UNSECURE_LIBRARIES FALSE)
@@ -31,6 +32,11 @@ include(protobuf_generate_grpc.cmake)
 # These switches of gRPC leave them out of the registry, which removes about 2.4 MiB from the binary.
 foreach (target grpc grpc_unsecure)
   target_compile_definitions(${target} PRIVATE GRPC_NO_XDS GRPC_NO_RLS)
+  target_link_libraries(${target} ch_contrib::zstd)
+endforeach()
+
+foreach (target grpc grpc_unsecure grpc++ grpc++_unsecure)
+  target_include_directories(${target} BEFORE PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
 endforeach()
 
 if (OS_SUNOS)
@@ -40,7 +46,7 @@ if (OS_SUNOS)
   endforeach()
 endif()
 
-set(gRPC_INCLUDE_DIRS "${ClickHouse_SOURCE_DIR}/contrib/grpc/include")
+set(gRPC_INCLUDE_DIRS "${CMAKE_CURRENT_SOURCE_DIR}/include" "${ClickHouse_SOURCE_DIR}/contrib/grpc/include")
 if(gRPC_USE_UNSECURE_LIBRARIES)
   set(gRPC_LIBRARIES grpc_unsecure grpc++_unsecure)
 else()
