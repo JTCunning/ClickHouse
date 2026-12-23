@@ -895,6 +895,16 @@ if (TARGET ch_rust::dwarf)
     )
 endif ()
 
+if (TARGET ch_rust::otap)
+    target_link_libraries(dbms PRIVATE ch_rust::otap)
+    set_source_files_properties(
+        Server/OTAP/OTAPRustServer.cpp
+        PROPERTIES
+            INCLUDE_DIRECTORIES "${ClickHouse_SOURCE_DIR}/contrib/otap-cmake/include"
+            COMPILE_DEFINITIONS "USE_OTAP_RUST=1"
+    )
+endif ()
+
 set_source_files_properties(Common/CaresPTRResolver.cpp PROPERTIES COMPILE_FLAGS -Wno-reserved-identifier)
 target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::c-ares)
 
