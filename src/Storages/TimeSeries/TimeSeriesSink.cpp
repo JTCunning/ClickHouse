@@ -1000,8 +1000,7 @@ namespace
                         Decimal64(ts), tags_bucket_step, end_inclusive_buckets, min_representable_time, max_representable_time).value;
                     if (!buckets_of_series.empty() && (buckets_of_series.back().bucket == bucket))
                     {
-                        if (ts > buckets_of_series.back().max_timestamp)
-                            buckets_of_series.back().max_timestamp = ts;
+                        buckets_of_series.back().max_timestamp = std::max(buckets_of_series.back().max_timestamp, ts);
                     }
                     else
                     {
@@ -1021,8 +1020,8 @@ namespace
                 {
                     if (unique_count > 0 && buckets_of_series[unique_count - 1].bucket == entry.bucket)
                     {
-                        if (entry.max_timestamp > buckets_of_series[unique_count - 1].max_timestamp)
-                            buckets_of_series[unique_count - 1].max_timestamp = entry.max_timestamp;
+                        buckets_of_series[unique_count - 1].max_timestamp
+                            = std::max(buckets_of_series[unique_count - 1].max_timestamp, entry.max_timestamp);
                     }
                     else
                     {
