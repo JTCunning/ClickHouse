@@ -236,4 +236,48 @@ void TimeSeriesDeduplicationCache::markRowsAsWritten(PendingRows && pending_rows
     cache.setMany(key_hashes, written_rows);
 }
 
+bool TimeSeriesDeduplicationCache::containsUnexpired(const KeyHash & key_hash)
+{
+    auto entry = cache.get(key_hash);
+    if (entry && !isExpired(*entry, currentTime()))
+    {
+        ProfileEvents::increment(hits_event);
+        return true;
+    }
+    return false;
+}
+
+PaddedPODArray<UInt8> TimeSeriesDeduplicationCache::containsUnexpiredMany(const std::vector<KeyHash> & key_hashes)
+{
+    PaddedPODArray<UInt8> result(key_hashes.size(), 0);
+    if (key_hashes.empty())
+        return result;
+
+    auto entries = cache.getMany(key_hashes);
+    auto now = currentTime();
+    size_t num_hits = 0;
+    for (size_t i = 0; i != entries.size(); ++i)
+    {
+        if (entries[i] && !isExpired(*entries[i], now))
+        {
+            result[i] = 1;
+            ++num_hits;
+        }
+    }
+    if (num_hits)
+        ProfileEvents::increment(hits_event, num_hits);
+    return result;
+}
+
+TimeSeriesDeduplicationCache::KeyHash TimeSeriesDeduplicationCache::hashDefaultSeriesKey(
+    UInt64 metric_name_hash, UUID tags_hash, std::optional<Int64> bucket)
+{
+    SipHash hash;
+    hash.update(metric_name_hash);
+    hash.update(tags_hash);
+    if (bucket)
+        hash.update(*bucket);
+    return hash.get128();
+}
+
 }

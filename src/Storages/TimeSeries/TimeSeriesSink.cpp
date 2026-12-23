@@ -8,7 +8,10 @@
 #include <Columns/ColumnsNumber.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/logger_useful.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
+#include <IO/SharedThreadPools.h>
 #include <Core/DecimalFunctions.h>
 #include <Core/Field.h>
 #include <Core/Settings.h>
@@ -1659,9 +1662,26 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
             filter, *id_column, id_type, ts_timestamps, timestamp_type, ts_values, value_type, ts_offsets, total_samples,
             histograms, histograms_array_type, samples_bucket_step, recent_samples_bucket_step, end_inclusive_buckets);
 
-        samples_pipeline->push(std::move(samples_blocks.samples_block));
         if (samples_blocks.recent_samples_block)
-            recent_samples_pipeline->push(std::move(*samples_blocks.recent_samples_block));
+        {
+            getIOThreadPool().initializeWithDefaultSettingsIfNotInitialized();
+            auto * samples_pipe = samples_pipeline.get();
+            auto * recent_pipe = recent_samples_pipeline.get();
+            ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::DEFAULT_THREAD_POOL);
+            runner.enqueueAndKeepTrack([samples_pipe, block = std::move(samples_blocks.samples_block)]() mutable
+            {
+                samples_pipe->push(std::move(block));
+            });
+            runner.enqueueAndKeepTrack([recent_pipe, block = std::move(*samples_blocks.recent_samples_block)]() mutable
+            {
+                recent_pipe->push(std::move(block));
+            });
+            runner.waitForAllToFinishAndRethrowFirstError();
+        }
+        else
+        {
+            samples_pipeline->push(std::move(samples_blocks.samples_block));
+        }
     }
 }
 
@@ -1742,10 +1762,23 @@ void TimeSeriesSink::onFinish()
     }
     if (time_ranges_pipeline)
         time_ranges_pipeline->executor->finish();
-    if (samples_pipeline)
-        samples_pipeline->executor->finish();
-    if (recent_samples_pipeline)
-        recent_samples_pipeline->executor->finish();
+    if (samples_pipeline && recent_samples_pipeline)
+    {
+        getIOThreadPool().initializeWithDefaultSettingsIfNotInitialized();
+        auto * samples_pipe = samples_pipeline.get();
+        auto * recent_pipe = recent_samples_pipeline.get();
+        ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::DEFAULT_THREAD_POOL);
+        runner.enqueueAndKeepTrack([samples_pipe]() { samples_pipe->executor->finish(); });
+        runner.enqueueAndKeepTrack([recent_pipe]() { recent_pipe->executor->finish(); });
+        runner.waitForAllToFinishAndRethrowFirstError();
+    }
+    else
+    {
+        if (samples_pipeline)
+            samples_pipeline->executor->finish();
+        if (recent_samples_pipeline)
+            recent_samples_pipeline->executor->finish();
+    }
     if (metric_families_pipeline)
     {
         metric_families_pipeline->executor->finish();

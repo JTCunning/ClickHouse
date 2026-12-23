@@ -6,11 +6,13 @@
 #include <Common/PODArray.h>
 #include <Common/PaddedSpan.h>
 #include <Common/ProfileEvents.h>
+#include <Core/UUID.h>
 #include <base/types.h>
 
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <span>
 #include <unordered_map>
 #include <utility>
@@ -77,6 +79,10 @@ public:
     /// Moves the pending rows to the cache, so that `filterOutWrittenRows` skips them next time, and leaves `pending_rows` empty.
     /// Called after the pending rows have been written to the table.
     void markRowsAsWritten(PendingRows && pending_rows);
+
+    [[nodiscard]] bool containsUnexpired(const KeyHash & key_hash);
+    [[nodiscard]] PaddedPODArray<UInt8> containsUnexpiredMany(const std::vector<KeyHash> & key_hashes);
+    static KeyHash hashDefaultSeriesKey(UInt64 metric_name_hash, UUID tags_hash, std::optional<Int64> bucket);
 
 private:
     /// The latest row written for a key and the time when its entry expires.
