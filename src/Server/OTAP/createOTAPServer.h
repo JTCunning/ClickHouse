@@ -4,6 +4,7 @@
 
 #if USE_GRPC
 
+#include <base/types.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Server/IGRPCServer.h>
 

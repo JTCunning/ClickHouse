@@ -1668,13 +1668,13 @@ void TimeSeriesSink::consumeTagsAndSamples(const Block & block)
             auto * samples_pipe = samples_pipeline.get();
             auto * recent_pipe = recent_samples_pipeline.get();
             ThreadPoolCallbackRunnerLocal<void> runner(getIOThreadPool().get(), ThreadName::DEFAULT_THREAD_POOL);
-            runner.enqueueAndKeepTrack([samples_pipe, block = std::move(samples_blocks.samples_block)]() mutable
+            runner.enqueueAndKeepTrack([samples_pipe, push_block = std::move(samples_blocks.samples_block)]() mutable
             {
-                samples_pipe->push(std::move(block));
+                samples_pipe->push(std::move(push_block));
             });
-            runner.enqueueAndKeepTrack([recent_pipe, block = std::move(*samples_blocks.recent_samples_block)]() mutable
+            runner.enqueueAndKeepTrack([recent_pipe, push_block = std::move(*samples_blocks.recent_samples_block)]() mutable
             {
-                recent_pipe->push(std::move(block));
+                recent_pipe->push(std::move(push_block));
             });
             runner.waitForAllToFinishAndRethrowFirstError();
         }

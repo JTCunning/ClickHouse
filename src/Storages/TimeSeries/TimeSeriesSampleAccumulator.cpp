@@ -24,6 +24,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
@@ -47,7 +48,7 @@
 #include <Storages/TimeSeries/getTimeSeriesBucket.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <Storages/TimeSeries/validateTimeSeriesHistograms.h>
-#include <base/Endian.h>
+#include <Common/transformEndianness.h>
 #include <base/sort.h>
 
 #include <algorithm>
@@ -246,17 +247,18 @@ bool TimeSeriesSampleAccumulator::isFastPathCompatible(const StorageTimeSeries &
     return isDateTime64(ts_type) && WhichDataType(val_type).isFloat64();
 }
 
-TimeSeriesSampleAccumulator::TimeSeriesSampleAccumulator(StorageTimeSeries & storage_, Config config_)
+TimeSeriesSampleAccumulator::TimeSeriesSampleAccumulator(StorageTimeSeries & storage_, ContextPtr global_context_, Config config_)
     : storage(storage_)
+    , global_context(std::move(global_context_))
     , config(config_)
     , log(getLogger("TimeSeriesSampleAccumulator"))
 {
-    initTableLayout(storage.getContext());
+    initTableLayout(global_context);
     flush_thread.emplace([this] { backgroundFlushLoop(); });
 }
 
-TimeSeriesSampleAccumulator::TimeSeriesSampleAccumulator(StorageTimeSeries & storage_)
-    : TimeSeriesSampleAccumulator(storage_, Config{})
+TimeSeriesSampleAccumulator::TimeSeriesSampleAccumulator(StorageTimeSeries & storage_, ContextPtr global_context_)
+    : TimeSeriesSampleAccumulator(storage_, std::move(global_context_), Config{})
 {
 }
 
@@ -600,8 +602,9 @@ Block TimeSeriesSampleAccumulator::buildTagsBlock(
         out_tags_offsets->insert(out_tags_keys->size());
 
         const size_t expected_rows = out_tags_offsets->size();
-        for (auto & [_, col, __] : extra_columns)
+        for (auto & extra : extra_columns)
         {
+            auto & col = std::get<1>(extra);
             if (col->size() < expected_rows)
                 col->insertDefault();
         }
@@ -884,7 +887,7 @@ void TimeSeriesSampleAccumulator::flushPendingBuffer(PendingBuffer && buffer)
     std::exception_ptr flush_error;
     try
     {
-        ContextPtr context = buffer.flush_context ? buffer.flush_context : storage.getContext();
+        ContextPtr context = buffer.flush_context ? buffer.flush_context : global_context;
 
         if (!buffer.tag_rows.empty())
         {

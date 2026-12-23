@@ -9,6 +9,7 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Poco/Exception.h>
 #include <Poco/String.h>
+#include <Poco/Util/LayeredConfiguration.h>
 #include <Server/IServer.h>
 #include <Storages/TimeSeries/checkTimeSeriesVersion.h>
 

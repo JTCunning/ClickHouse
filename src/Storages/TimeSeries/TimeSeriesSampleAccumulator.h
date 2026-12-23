@@ -4,10 +4,12 @@
 #include <Common/ThreadPool.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Block.h>
 #include <Core/UUID.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Interpreters/Context_fwd.h>
+#include <Parsers/ASTViewTargets.h>
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
 #include <base/Decimal.h>
 #include <base/types.h>
@@ -136,8 +138,8 @@ public:
         UInt64 flush_interval_ms = 50;
     };
 
-    explicit TimeSeriesSampleAccumulator(StorageTimeSeries & storage_, Config config_);
-    explicit TimeSeriesSampleAccumulator(StorageTimeSeries & storage_);
+    TimeSeriesSampleAccumulator(StorageTimeSeries & storage_, ContextPtr global_context_, Config config_);
+    TimeSeriesSampleAccumulator(StorageTimeSeries & storage_, ContextPtr global_context_);
     ~TimeSeriesSampleAccumulator();
 
     static bool isFastPathCompatible(const StorageTimeSeries & storage, const ContextPtr & context);
@@ -211,13 +213,14 @@ private:
     void backgroundFlushLoop();
     void flushPendingBuffer(PendingBuffer && buffer);
     void pushInnerTableBlock(ViewTarget::Kind kind, Block block, const ContextPtr & context) const;
-    Block buildTagsBlock(const UnorderedMapWithMemoryTracking<BucketKey, TimeSeriesTagRowEntry, BucketKeyHash> & tag_rows, const ContextPtr & context) const;
-    Block buildSamplesBlock(
+    [[nodiscard]] Block buildTagsBlock(const UnorderedMapWithMemoryTracking<BucketKey, TimeSeriesTagRowEntry, BucketKeyHash> & tag_rows, const ContextPtr & context) const;
+    [[nodiscard]] Block buildSamplesBlock(
         const UnorderedMapWithMemoryTracking<BucketKey, SeriesBucketData, BucketKeyHash> & samples_by_bucket,
         Decimal64 bucket_step) const;
-    Block buildMetricFamiliesBlock(const UnorderedMapWithMemoryTracking<String, TimeSeriesMetricFamilyEntry> & metric_families) const;
+    [[nodiscard]] Block buildMetricFamiliesBlock(const UnorderedMapWithMemoryTracking<String, TimeSeriesMetricFamilyEntry> & metric_families) const;
 
     StorageTimeSeries & storage;
+    ContextPtr global_context;
     const Config config;
     LoggerPtr log;
 

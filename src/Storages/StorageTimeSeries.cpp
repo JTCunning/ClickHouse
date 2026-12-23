@@ -528,7 +528,7 @@ TimeSeriesSampleAccumulatorPtr StorageTimeSeries::getOrCreateSampleAccumulator(c
 
     std::lock_guard lock{caches_mutex};
     if (!sample_accumulator)
-        sample_accumulator = std::make_shared<TimeSeriesSampleAccumulator>(*this);
+        sample_accumulator = std::make_shared<TimeSeriesSampleAccumulator>(*this, getContext());
     return sample_accumulator;
 }
 

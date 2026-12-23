@@ -99,8 +99,8 @@ private:
         UInt64 dict_generation = 0;
     };
 
-    String formatMetricName(std::string_view raw_name, OTAPMetricType metric_type, std::string_view unit, bool is_monotonic) const;
-    String formatLabelName(std::string_view raw_name) const;
+    [[nodiscard]] String formatMetricName(std::string_view raw_name, OTAPMetricType metric_type, std::string_view unit, bool is_monotonic) const;
+    [[nodiscard]] String formatLabelName(std::string_view raw_name) const;
     static String formatAttributeValue(const OTAPAttributesTableView & attrs, size_t row);
     static Int64 scaleNanosecondsToTimestamp(Int64 time_unix_nano, UInt32 scale);
 
