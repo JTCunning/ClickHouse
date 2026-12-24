@@ -952,6 +952,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         {
             if (auto * user_memory_tracker = getCurrentUserMemoryTracker())
                 entry->queued_data_tracker->reparent(user_memory_tracker);
+            else
+                entry->queued_data_tracker->reparent(&total_memory_tracker);
         }
 
         data->size_in_bytes += entry_data_size;

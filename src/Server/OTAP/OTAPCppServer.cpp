@@ -4,8 +4,6 @@
 
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
-#include <Common/MemoryTrackerSwitcher.h>
-#include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
 #include <Common/QueryScope.h>
 #include <Common/ThreadStatus.h>
@@ -235,17 +233,7 @@ namespace
 
                 if (use_async_insert)
                 {
-                    auto queued_data_tracker = tryCreateMemoryTrackerUnderCurrentQuery(VariableContext::Process);
-                    if (queued_data_tracker)
-                        queued_data_tracker->setDriftExpected();
-
-                    Block block;
-                    {
-                        std::optional<MemoryTrackerSwitcher> switcher;
-                        if (queued_data_tracker)
-                            switcher.emplace(queued_data_tracker.get());
-                        block = translator->translateToBlock(decoded.batch, *stream_session->storage, *metadata);
-                    }
+                    Block block = translator->translateToBlock(decoded.batch, *stream_session->storage, *metadata);
 
                     if (!block.rows())
                     {
@@ -318,7 +306,7 @@ namespace
                                     insert_ast,
                                     std::move(block),
                                     batch_context,
-                                    std::move(queued_data_tracker),
+                                    /* queued_data_tracker = */ nullptr,
                                     std::move(on_accepted),
                                     std::move(on_finish));
                                 if (push_res.status != AsynchronousInsertQueue::PushResult::OK)
@@ -340,7 +328,7 @@ namespace
                                 insert_ast,
                                 std::move(block),
                                 batch_context,
-                                std::move(queued_data_tracker),
+                                /* queued_data_tracker = */ nullptr,
                                 std::move(on_accepted),
                                 {});
                             if (push_res.status != AsynchronousInsertQueue::PushResult::OK)
