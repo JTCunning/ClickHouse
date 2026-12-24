@@ -374,7 +374,7 @@ async fn handle_stream(
                     });
                 }
 
-                unsafe {
+                tokio::task::block_in_place(|| unsafe {
                     (shared.callbacks.on_stream_batch)(
                         shared.server_ctx.0,
                         stream_ctx.0,
@@ -384,7 +384,7 @@ async fn handle_stream(
                         decoded.dropped_exemplars,
                         completion.cast(),
                     );
-                }
+                });
             }
         }
     }

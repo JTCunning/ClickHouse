@@ -3,9 +3,12 @@
 #if USE_GRPC
 
 #include <Common/CurrentMetrics.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadStatus.h>
 #include <Common/logger_useful.h>
+#include <Common/setThreadName.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <Server/IGRPCServer.h>
 #include <Server/IServer.h>
@@ -690,6 +693,11 @@ namespace
             char * err_buf,
             size_t err_buf_len)
         {
+            DB::setThreadName(ThreadName::OTAP_SERVER);
+            std::optional<ThreadStatus> thread_status;
+            if (!CurrentThread::isInitialized())
+                thread_status.emplace();
+
             auto * self = static_cast<OTAPRustServer *>(server_ctx);
             try
             {
@@ -751,6 +759,11 @@ namespace
             uint64_t dropped_exemplars,
             ChOtapBatchCompletion * completion)
         {
+            DB::setThreadName(ThreadName::OTAP_SERVER);
+            std::optional<ThreadStatus> thread_status;
+            if (!CurrentThread::isInitialized())
+                thread_status.emplace();
+
             auto * st = static_cast<RustStreamState *>(stream_ctx);
             VectorWithMemoryTracking<OwnedArrowPayload> owned;
             try
@@ -803,6 +816,10 @@ namespace
 
         static void onStreamClose(void * /*server_ctx*/, void * stream_ctx)
         {
+            std::optional<ThreadStatus> thread_status;
+            if (!CurrentThread::isInitialized())
+                thread_status.emplace();
+
             delete static_cast<RustStreamState *>(stream_ctx);
         }
 
