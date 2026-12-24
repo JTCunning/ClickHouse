@@ -1,4 +1,6 @@
 streams_ok
+1
+1
 http_req_active	{'__name__':'http_req_active','deployment_environment':'staging','instance':'pod-1','job':'shop/checkout','method':'GET','otel_scope_name':'checkout.scope','otel_scope_version':'1.2','scope_team':'payments'}	2	[(1700000000,42.5),(1700000060,-999999)]
 http_req_count_total	{'__name__':'http_req_count_total','deployment_environment':'staging','instance':'pod-1','job':'shop/checkout','meta_map':'{"a":1}','meta_slice':'[1,"x"]','otel_scope_name':'checkout.scope','otel_scope_version':'1.2','scope_team':'payments'}	1	[(1700000000,100)]
 http_summary_sz_bytes	{'__name__':'http_summary_sz_bytes','deployment_environment':'staging','instance':'pod-1','job':'shop/checkout','otel_scope_name':'checkout.scope','otel_scope_version':'1.2','quantile':'0.5','scope_team':'payments'}	1	[(1700000000,200)]
@@ -7,8 +9,10 @@ http_summary_sz_bytes_count	{'__name__':'http_summary_sz_bytes_count','deploymen
 http_summary_sz_bytes_sum	{'__name__':'http_summary_sz_bytes_sum','deployment_environment':'staging','instance':'pod-1','job':'shop/checkout','otel_scope_name':'checkout.scope','otel_scope_version':'1.2','scope_team':'payments'}	1	[(1700000000,1024)]
 otap_delta_gauge	{'__name__':'otap_delta_gauge'}	1	[(1700000010,20)]
 otap_identity_gauge	{'__name__':'otap_identity_gauge'}	1	[(1700000000,7)]
+otap_nowait_gauge	{'__name__':'otap_nowait_gauge'}	1	[(1700000000,19)]
 otap_reset_gauge_seconds	{'__name__':'otap_reset_gauge_seconds'}	1	[(1700000020,30)]
 otap_stream_gauge	{'__name__':'otap_stream_gauge'}	1	[(1700000000,10)]
+otap_sync_gauge	{'__name__':'otap_sync_gauge'}	1	[(1700000000,23)]
 target_info	{'__name__':'target_info','deployment_environment':'staging','host_arch':'amd64','instance':'pod-1','job':'shop/checkout','service_instance_id':'pod-1','service_name':'checkout','service_namespace':'shop'}	1	[(1700000000,1)]
 http_exp_latency_seconds	{'__name__':'http_exp_latency_seconds','deployment_environment':'staging','instance':'pod-1','job':'shop/checkout','otel_scope_name':'checkout.scope','otel_scope_version':'1.2','scope_team':'payments'}	6	3	8	1	0.001	[(1,5)]	[]	[]
 http_req_latency_seconds	{'__name__':'http_req_latency_seconds','deployment_environment':'staging','instance':'pod-1','job':'shop/checkout','otel_scope_name':'checkout.scope','otel_scope_version':'1.2','scope_team':'payments'}	10	5.5	-53	0	0	[(0,2),(1,5),(2,2),(3,1)]	[]	[0.1,0.5,1]

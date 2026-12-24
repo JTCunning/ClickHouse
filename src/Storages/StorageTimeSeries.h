@@ -13,8 +13,6 @@ namespace DB
 {
 class TimeSeriesDeduplicationCache;
 using TimeSeriesDeduplicationCachePtr = std::shared_ptr<TimeSeriesDeduplicationCache>;
-class TimeSeriesSampleAccumulator;
-using TimeSeriesSampleAccumulatorPtr = std::shared_ptr<TimeSeriesSampleAccumulator>;
 struct TimeSeriesSettings;
 using TimeSeriesSettingsPtr = std::shared_ptr<const TimeSeriesSettings>;
 
@@ -76,7 +74,6 @@ public:
     /// and `metric_families_deduplication_cache_size_bytes`).
     TimeSeriesDeduplicationCachePtr getTagsDeduplicationCache() const;
     TimeSeriesDeduplicationCachePtr getMetricFamiliesDeduplicationCache() const;
-    TimeSeriesSampleAccumulatorPtr getOrCreateSampleAccumulator(const ContextPtr & local_context);
 
     /// Clears the caches used by inserts, so that the next insert writes all its rows to the target tables.
     /// It's called by `TRUNCATE TABLE` and by `SYSTEM DROP TIME SERIES CACHES`.
@@ -175,7 +172,6 @@ private:
     mutable std::mutex caches_mutex;
     TimeSeriesDeduplicationCachePtr tags_deduplication_cache TSA_GUARDED_BY(caches_mutex);
     TimeSeriesDeduplicationCachePtr metric_families_deduplication_cache TSA_GUARDED_BY(caches_mutex);
-    TimeSeriesSampleAccumulatorPtr sample_accumulator TSA_GUARDED_BY(caches_mutex);
 };
 
 std::shared_ptr<StorageTimeSeries> storagePtrToTimeSeries(StoragePtr storage);

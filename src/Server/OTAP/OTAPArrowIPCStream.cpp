@@ -309,7 +309,12 @@ namespace
             return false;
         if (attrs.types.valueAt(row - 1) != attrs.types.valueAt(row))
             return false;
-        if (attrs.keys.stringAt(row - 1) != attrs.keys.stringAt(row))
+        if (attrs.keys.isDictionary())
+        {
+            if (attrs.keys.dictIndexAt(row - 1) != attrs.keys.dictIndexAt(row))
+                return false;
+        }
+        else if (attrs.keys.stringAt(row - 1) != attrs.keys.stringAt(row))
             return false;
 
         switch (type)
@@ -317,6 +322,8 @@ namespace
             case OTAPAttributeValueType::Str:
                 if (attrs.str_values.isNull(row) || attrs.str_values.isNull(row - 1))
                     return false;
+                if (attrs.str_values.isDictionary())
+                    return attrs.str_values.dictIndexAt(row - 1) == attrs.str_values.dictIndexAt(row);
                 return attrs.str_values.stringAt(row - 1) == attrs.str_values.stringAt(row);
             case OTAPAttributeValueType::Int:
                 if (attrs.int_values.isNull(row) || attrs.int_values.isNull(row - 1))

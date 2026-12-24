@@ -86,13 +86,14 @@ public:
     void flush(const std::vector<StorageID> & tables);
 
     PushResult pushQueryWithInlinedData(ASTPtr query, ContextPtr query_context);
-    /// `on_success` is called by the flush once the block is stored.
+    /// `on_success` is called by the flush once the block is stored; `on_finish` is called after logging completes or on error.
     PushResult pushQueryWithBlock(
         ASTPtr query,
         Block && block,
         ContextPtr query_context,
         std::unique_ptr<MemoryTracker> queued_data_tracker = nullptr,
-        std::function<void()> on_success = {});
+        std::function<void()> on_success = {},
+        std::function<void(std::exception_ptr)> on_finish = {});
     size_t getPoolSize() const { return pool_size; }
 
     /// This method should be called manually because it's not flushed automatically in dtor
@@ -236,6 +237,8 @@ private:
             NameToNameMap query_parameters;
             /// Called once by the flush after the entry's data is stored, before the flush is logged.
             std::function<void()> on_success;
+            /// Called once when the entry finishes (after logging on success, or on error/cancellation).
+            std::function<void(std::exception_ptr)> on_finish;
 
             Entry(
                 DataChunk && chunk_,
@@ -390,7 +393,8 @@ private:
         DataChunk && chunk,
         ContextPtr query_context,
         std::unique_ptr<MemoryTracker> queued_data_tracker,
-        std::function<void()> on_success = {});
+        std::function<void()> on_success = {},
+        std::function<void(std::exception_ptr)> on_finish = {});
 
     Milliseconds getBusyWaitTimeoutMs(
         const Settings & settings,

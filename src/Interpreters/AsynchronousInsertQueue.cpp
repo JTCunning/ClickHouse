@@ -381,6 +381,18 @@ void AsynchronousInsertQueue::InsertData::Entry::finish(ResultProgress result)
 
     resetChunk();
     promise.set_value(result);
+    if (on_finish)
+    {
+        auto cb = std::move(on_finish);
+        try
+        {
+            cb(nullptr);
+        }
+        catch (...)
+        {
+            tryLogCurrentException("AsynchronousInsertQueue", "Failed to run the finish callback of an asynchronous insert");
+        }
+    }
 }
 
 void AsynchronousInsertQueue::InsertData::Entry::finish(std::exception_ptr exception_)
@@ -389,8 +401,20 @@ void AsynchronousInsertQueue::InsertData::Entry::finish(std::exception_ptr excep
         return;
 
     resetChunk();
-    promise.set_exception(std::move(exception_));
+    promise.set_exception(exception_);
     countFailure();
+    if (on_finish)
+    {
+        auto cb = std::move(on_finish);
+        try
+        {
+            cb(std::move(exception_));
+        }
+        catch (...)
+        {
+            tryLogCurrentException("AsynchronousInsertQueue", "Failed to run the error finish callback of an asynchronous insert");
+        }
+    }
 }
 
 void AsynchronousInsertQueue::InsertData::Entry::countFailure()
@@ -737,7 +761,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
     Block && block,
     ContextPtr query_context,
     std::unique_ptr<MemoryTracker> queued_data_tracker,
-    std::function<void()> on_success)
+    std::function<void()> on_success,
+    std::function<void(std::exception_ptr)> on_finish)
 {
     /// The flush copies queued blocks into full columns with `insertRangeFrom`, whose `assert_cast` would misread a
     /// wrapped column (`Sparse`, `Replicated`, ...) at any nesting depth. Every producer materializes before queuing.
@@ -753,7 +778,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushQueryWithBlock(
     query = query->clone();
     preprocessInsertQuery(query, query_context);
     return pushDataChunk(
-        std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success));
+        std::move(query), std::move(block), std::move(query_context), std::move(queued_data_tracker), std::move(on_success), std::move(on_finish));
 }
 
 std::vector<std::string> AsynchronousInsertQueue::getInsertQueryIds(InsertData & data)
@@ -769,7 +794,8 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
     DataChunk && chunk,
     ContextPtr query_context,
     std::unique_ptr<MemoryTracker> queued_data_tracker,
-    std::function<void()> on_success)
+    std::function<void()> on_success,
+    std::function<void(std::exception_ptr)> on_finish)
 {
     const auto & settings = query_context->getSettingsRef();
     validateSettings(settings, log);
@@ -797,6 +823,7 @@ AsynchronousInsertQueue::PushResult AsynchronousInsertQueue::pushDataChunk(
         insert_query.format,
         std::move(queued_data_tracker));
     entry->on_success = std::move(on_success);
+    entry->on_finish = std::move(on_finish);
 
     /// If data is parsed on client we don't care of format which is written
     /// in INSERT query. Replace it to put all such queries into one bucket in queue.

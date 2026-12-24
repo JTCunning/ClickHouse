@@ -1,10 +1,12 @@
 #pragma once
 
+#include <Common/PODArray.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/Block.h>
+#include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/TimeSeries/OTAPColumnarBatch.h>
-#include <Storages/TimeSeries/TimeSeriesSampleAccumulator.h>
 #include <base/types.h>
 
 #include <Poco/Util/AbstractConfiguration.h>
@@ -12,6 +14,8 @@
 
 namespace DB
 {
+
+class StorageTimeSeries;
 
 enum class OTelTranslationStrategy : UInt8
 {
@@ -42,61 +46,28 @@ struct OTelToTimeSeriesConfig
     static OTelToTimeSeriesConfig fromConfiguration(const Poco::Util::AbstractConfiguration & config, const String & prefix);
 };
 
-/// Translates columnar OTAP metric batches into pre-hashed `TimeSeriesAccumulatedBatch` entries.
-/// One instance is held per OTAP stream so dictionary escape/hash caches and series-ID memoization survive across batches.
+/// Translates columnar OTAP metric batches directly into outer `StorageTimeSeries` `Block`s for `AsynchronousInsertQueue`.
 class OTelToTimeSeriesTranslator
 {
 public:
     explicit OTelToTimeSeriesTranslator(OTelToTimeSeriesConfig config_ = {});
 
-    TimeSeriesAccumulatedBatch translate(
+    Block translateToBlock(
         const OTAPColumnarMetricsBatch & batch,
-        TimeSeriesSampleAccumulator & accumulator);
+        const StorageTimeSeries & storage,
+        const StorageInMemoryMetadata & metadata);
 
 private:
-    struct CachedDictEntry
-    {
-        String escaped;
-        UInt128 raw_hash = 0;
-        UInt128 escaped_hash = 0;
-    };
-
     struct DictCache
     {
         UInt64 generation = 0;
-        VectorWithMemoryTracking<CachedDictEntry> entries;
+        VectorWithMemoryTracking<String> escaped;
     };
 
-    struct ResolvedTag
+    struct AttrCSR
     {
-        std::string_view key;
-        std::string_view value;
-        UInt128 pair_hash = 0;
-    };
-
-    struct StreamSeriesMemoKey
-    {
-        UInt64 metric_name_hash = 0;
-        UInt64 resource_hash = 0;
-        UInt64 scope_hash = 0;
-        UInt64 dp_attr_hash = 0;
-
-        bool operator==(const StreamSeriesMemoKey &) const = default;
-    };
-
-    struct StreamSeriesMemoKeyHash
-    {
-        size_t operator()(const StreamSeriesMemoKey & k) const noexcept
-        {
-            return k.metric_name_hash ^ (k.resource_hash * 0x9e3779b97f4a7c15ULL)
-                ^ (k.scope_hash * 0xbf58476d1ce4e5b9ULL) ^ (k.dp_attr_hash * 0x94d049bb133111ebULL);
-        }
-    };
-
-    struct MemoizedSeries
-    {
-        TimeSeriesSeriesID id;
-        UInt64 dict_generation = 0;
+        bool uses_sparse_map = false;
+        size_t dense_limit = 0;
     };
 
     [[nodiscard]] String formatMetricName(std::string_view raw_name, OTAPMetricType metric_type, std::string_view unit, bool is_monotonic) const;
@@ -104,13 +75,17 @@ private:
     static String formatAttributeValue(const OTAPAttributesTableView & attrs, size_t row);
     static Int64 scaleNanosecondsToTimestamp(Int64 time_unix_nano, UInt32 scale);
 
-    void refreshDictCache(DictCache & cache, const OTAPStringColumnView & col, bool is_label_key) const;
+    void refreshKeyDictCache(const OTAPStringColumnView & col);
+    AttrCSR buildAttrCSR(const OTAPAttributesTableView & attrs);
+    [[nodiscard]] std::pair<UInt32, UInt32> lookupAttrRange(const AttrCSR & csr, UInt32 parent_id) const;
 
     const OTelToTimeSeriesConfig config;
     DictCache key_dict_cache;
-    DictCache value_dict_cache;
-    UnorderedMapWithMemoryTracking<StreamSeriesMemoKey, MemoizedSeries, StreamSeriesMemoKeyHash> series_id_memo;
-    static constexpr size_t MAX_STREAM_MEMO_ENTRIES = 262144;
+    PODArray<UInt32> csr_counts;
+    PODArray<UInt32> csr_offsets;
+    PODArray<UInt32> csr_rows;
+    UnorderedMapWithMemoryTracking<UInt32, UInt32> sparse_id_remap;
+    UnorderedSetWithMemoryTracking<String> emitted_metric_families;
 };
 
 }

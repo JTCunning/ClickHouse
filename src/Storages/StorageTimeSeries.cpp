@@ -27,7 +27,6 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/TimeSeries/TimeSeriesDeduplicationCache.h>
-#include <Storages/TimeSeries/TimeSeriesSampleAccumulator.h>
 #include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
 #include <Storages/TimeSeries/TimeSeriesSink.h>
 #include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
@@ -295,16 +294,7 @@ UInt64 StorageTimeSeries::getVersion() const
 }
 
 
-StorageTimeSeries::~StorageTimeSeries()
-{
-    TimeSeriesSampleAccumulatorPtr acc;
-    {
-        std::lock_guard lock{caches_mutex};
-        acc = std::move(sample_accumulator);
-    }
-    if (acc)
-        acc->stopAndDrop();
-}
+StorageTimeSeries::~StorageTimeSeries() = default;
 
 
 const StorageTimeSeries::Target * StorageTimeSeries::tryGetTarget(ViewTarget::Kind target_kind) const
@@ -515,33 +505,9 @@ TimeSeriesDeduplicationCachePtr StorageTimeSeries::getMetricFamiliesDeduplicatio
     return metric_families_deduplication_cache;
 }
 
-TimeSeriesSampleAccumulatorPtr StorageTimeSeries::getOrCreateSampleAccumulator(const ContextPtr & local_context)
-{
-    {
-        std::lock_guard lock{caches_mutex};
-        if (sample_accumulator)
-            return sample_accumulator;
-    }
-
-    if (!TimeSeriesSampleAccumulator::isFastPathCompatible(*this, local_context))
-        return nullptr;
-
-    std::lock_guard lock{caches_mutex};
-    if (!sample_accumulator)
-        sample_accumulator = std::make_shared<TimeSeriesSampleAccumulator>(*this, getContext());
-    return sample_accumulator;
-}
-
 void StorageTimeSeries::clearCaches()
 {
     checkTimeSeriesVersionIsSupported(*this);
-    TimeSeriesSampleAccumulatorPtr old_acc;
-    {
-        std::lock_guard lock{caches_mutex};
-        old_acc = std::move(sample_accumulator);
-    }
-    if (old_acc)
-        old_acc->stopAndDrop();
     createOrDropTagsDeduplicationCache();
     createOrDropMetricFamiliesDeduplicationCache();
 }
@@ -549,14 +515,6 @@ void StorageTimeSeries::clearCaches()
 
 void StorageTimeSeries::drop()
 {
-    TimeSeriesSampleAccumulatorPtr old_acc;
-    {
-        std::lock_guard lock{caches_mutex};
-        old_acc = std::move(sample_accumulator);
-    }
-    if (old_acc)
-        old_acc->stopAndDrop();
-
     /// Sync flag and the setting make sense for Atomic databases only.
     /// However, with Atomic databases, IStorage::drop() can be called only from a background task in DatabaseCatalog.
     /// Running synchronous DROP from that task leads to deadlock.

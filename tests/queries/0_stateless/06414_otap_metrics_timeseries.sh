@@ -273,7 +273,7 @@ def recv_exact(sock, n):
     return bytes(buf)
 
 
-def run_otap_stream(encoding, batches):
+def run_otap_stream(encoding, batches, extra_headers=None):
     sock = socket.create_connection(("127.0.0.1", otap_port), timeout=30.0)
     try:
         sock.sendall(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
@@ -296,6 +296,8 @@ def run_otap_stream(encoding, batches):
             hdrs.append(("x-clickhouse-key", password))
         if encoding != "identity":
             hdrs.append(("grpc-encoding", encoding))
+        if extra_headers:
+            hdrs.extend(extra_headers)
 
         sock.sendall(h2_frame(0x01, 0x04, 1, hpack_encode_headers(hdrs)))  # HEADERS END_HEADERS
 
@@ -575,8 +577,78 @@ b3 = encode_batch_arrow_records(301, [("m3", 10, strip_eos(u3)), ("n3", 11, stri
 st3 = run_otap_stream("identity", [b3])
 assert st3 == [(301, 0, "")], f"Stream 3 unexpected statuses: {st3}"
 
+# ---- Stream 4: async_insert=1, wait_for_async_insert=0 with long timeout (flushed via SYSTEM FLUSH ASYNC INSERT QUEUE) ----
+u4 = arrow_stream_from_sql("""
+SELECT * FROM VALUES(
+    'id UInt16, metric_type UInt8, name LowCardinality(String)',
+    (1, 1, 'otap.nowait.gauge')
+)
+""", compression="none")
+n4 = arrow_stream_from_sql(f"""
+SELECT * FROM VALUES(
+    'id UInt32, parent_id UInt16, time_unix_nano Int64, double_value Float64, flags UInt32',
+    (1, 1, {ts_base_ns}, 19.0, 0)
+)
+""", compression="none")
+b4 = encode_batch_arrow_records(401, [("m4", 10, strip_eos(u4)), ("n4", 11, strip_eos(n4))])
+st4 = run_otap_stream(
+    "identity",
+    [b4],
+    extra_headers=[
+        ("x-clickhouse-setting-async_insert", "1"),
+        ("x-clickhouse-setting-wait_for_async_insert", "0"),
+        ("x-clickhouse-setting-async_insert_use_adaptive_busy_timeout", "0"),
+        ("x-clickhouse-setting-async_insert_busy_timeout_max_ms", "600000"),
+    ],
+)
+assert st4 == [(401, 0, "")], f"Stream 4 unexpected statuses: {st4}"
+
+# ---- Stream 5: async_insert=0 synchronous insert ----
+u5 = arrow_stream_from_sql("""
+SELECT * FROM VALUES(
+    'id UInt16, metric_type UInt8, name LowCardinality(String)',
+    (1, 1, 'otap.sync.gauge')
+)
+""", compression="none")
+n5 = arrow_stream_from_sql(f"""
+SELECT * FROM VALUES(
+    'id UInt32, parent_id UInt16, time_unix_nano Int64, double_value Float64, flags UInt32',
+    (1, 1, {ts_base_ns}, 23.0, 0)
+)
+""", compression="none")
+b5 = encode_batch_arrow_records(501, [("m5", 10, strip_eos(u5)), ("n5", 11, strip_eos(n5))])
+st5 = run_otap_stream(
+    "identity",
+    [b5],
+    extra_headers=[("x-clickhouse-setting-async_insert", "0")],
+)
+assert st5 == [(501, 0, "")], f"Stream 5 unexpected statuses: {st5}"
+
 print("streams_ok")
 PY
+
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH ASYNC INSERT QUEUE ${CLICKHOUSE_DATABASE}.otap_test_ts"
+$CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log, asynchronous_insert_log"
+
+$CLICKHOUSE_CLIENT -q "
+SELECT
+    count() > 0 AS has_async_flush_query_log
+FROM system.query_log
+WHERE event_date >= yesterday()
+  AND type = 'QueryFinish'
+  AND query_kind = 'AsyncInsertFlush'
+  AND has(tables, '${CLICKHOUSE_DATABASE}.otap_test_ts')
+"
+
+$CLICKHOUSE_CLIENT -q "
+SELECT
+    count() >= 6 AS has_async_insert_log
+FROM system.asynchronous_insert_log
+WHERE event_date >= yesterday()
+  AND database = '${CLICKHOUSE_DATABASE}'
+  AND table = 'otap_test_ts'
+  AND status = 'Ok'
+"
 
 $CLICKHOUSE_CLIENT -q "
 SELECT
@@ -647,6 +719,6 @@ AFTER_BATCHES=$($CLICKHOUSE_CLIENT -q "SELECT coalesce(sum(value), 0) FROM syste
 AFTER_EXEMPLARS=$($CLICKHOUSE_CLIENT -q "SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'OTAPDroppedExemplars'")
 AFTER_DELTA=$($CLICKHOUSE_CLIENT -q "SELECT coalesce(sum(value), 0) FROM system.events WHERE event = 'OTAPDroppedDeltaDataPoints'")
 
-echo "events_ok $((AFTER_BATCHES - BEFORE_BATCHES >= 5)) $((AFTER_EXEMPLARS - BEFORE_EXEMPLARS >= 3)) $((AFTER_DELTA - BEFORE_DELTA >= 1))"
+echo "events_ok $((AFTER_BATCHES - BEFORE_BATCHES >= 7)) $((AFTER_EXEMPLARS - BEFORE_EXEMPLARS >= 3)) $((AFTER_DELTA - BEFORE_DELTA >= 1))"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE otap_test_ts"

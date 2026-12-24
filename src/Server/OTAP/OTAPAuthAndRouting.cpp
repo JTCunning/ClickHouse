@@ -3,8 +3,11 @@
 #include <Access/Common/AccessType.h>
 #include <Common/Base64.h>
 #include <Common/Exception.h>
+#include <Common/SettingsChanges.h>
 #include <Core/QualifiedTableName.h>
 #include <Core/ServerSettings.h>
+#include <Core/Settings.h>
+#include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Poco/Exception.h>
@@ -17,6 +20,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool async_insert;
+}
+
 namespace ServerSetting
 {
     extern const ServerSettingsString default_session_user;
@@ -26,11 +34,12 @@ namespace ErrorCodes
 {
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
-    extern const int NOT_IMPLEMENTED;
 }
 
 namespace
 {
+    constexpr std::string_view SETTING_HEADER_PREFIX = "x-clickhouse-setting-";
+
     std::pair<String, String> extractCredentials(const IServer & server, const OTAPHeaderMap & headers)
     {
         if (auto auth_it = headers.find("authorization"); auth_it != headers.end())
@@ -112,27 +121,45 @@ OTAPStreamSession openOTAPStreamSession(
     auto session = std::make_shared<Session>(server.context(), ClientInfo::Interface::GRPC);
     session->authenticate(username, password, client_address);
 
-    auto query_context = session->makeQueryContext();
-    query_context->setCurrentQueryId("");
+    auto query_context = session->makeQueryContext(ClientInfo{session->getClientInfo()});
+
+    if (auto role_it = headers.find("x-clickhouse-role"); role_it != headers.end() && !role_it->second.empty())
+        query_context->setCurrentRoles({role_it->second});
+
+    if (auto quota_it = headers.find("x-clickhouse-quota"); quota_it != headers.end() && !quota_it->second.empty())
+        query_context->getClientInfo().quota_key = quota_it->second;
+
+    SettingsChanges settings_changes;
+    for (const auto & [k, v] : headers)
+    {
+        if (k.starts_with(SETTING_HEADER_PREFIX) && k.size() > SETTING_HEADER_PREFIX.size())
+            settings_changes.setSetting(k.substr(SETTING_HEADER_PREFIX.size()), v);
+    }
+    if (!settings_changes.empty())
+    {
+        query_context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
+        query_context->applySettingsChanges(settings_changes);
+    }
+
+    if (query_context->getSettingsRef()[Setting::async_insert])
+        AsynchronousInsertQueue::validateSettings(query_context->getSettingsRef(), nullptr);
+
+    if (auto qid_it = headers.find("x-clickhouse-query-id"); qid_it != headers.end())
+        query_context->setCurrentQueryId(qid_it->second);
+    else
+        query_context->setCurrentQueryId("");
 
     const auto storage_id = resolveTimeSeriesTableID(server.config(), headers);
     query_context->checkAccess(AccessType::INSERT, storage_id);
     auto table = DatabaseCatalog::instance().getTable(storage_id, query_context);
     auto ts_storage = storagePtrToTimeSeries(table);
     checkTimeSeriesVersionIsWritable(*ts_storage);
-
-    auto accumulator = ts_storage->getOrCreateSampleAccumulator(query_context);
-    if (!accumulator)
-        throw Exception(
-            ErrorCodes::NOT_IMPLEMENTED,
-            "TimeSeries table {} does not support the OTAP fast-path accumulator (requires bucketed v15+ default Tuple(UInt64, UUID) id)",
-            storage_id.getNameForLogs());
+    ts_storage->checkInsertIsAllowed(query_context);
 
     return OTAPStreamSession{
         .session = std::move(session),
         .query_context = std::move(query_context),
         .storage = std::move(ts_storage),
-        .accumulator = std::move(accumulator),
         .translator_config = OTelToTimeSeriesConfig::fromConfiguration(server.config(), "otap"),
     };
 }

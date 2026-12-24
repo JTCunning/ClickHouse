@@ -111,6 +111,8 @@ private:
 
     /// True when the resolved id-generator references the `all_tags` identifier.
     bool id_generator_uses_all_tags = false;
+    /// True when the table uses default `Tuple(UInt64, UUID)` IDs with an active tags dedup cache and no extra tag columns.
+    bool use_default_id_cache_fast_path = false;
 
     /// Precomputed ExpressionActions for calculating the "id" column from a tags block.
     std::shared_ptr<ExpressionActions> calculate_id_actions;

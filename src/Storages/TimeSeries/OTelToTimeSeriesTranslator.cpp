@@ -1,15 +1,31 @@
 #include <Storages/TimeSeries/OTelToTimeSeriesTranslator.h>
 
+#include <Columns/ColumnArray.h>
+#include <Columns/ColumnDecimal.h>
+#include <Columns/ColumnMap.h>
+#include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
+#include <Columns/ColumnsNumber.h>
 #include <Common/Base64.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
-#include <Common/SipHash.h>
 #include <Common/StringUtils.h>
+#include <Common/assert_cast.h>
+#include <Common/typeid_cast.h>
 #include <Core/DecimalFunctions.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/TimeSeries/PrometheusStaleMarker.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumns.h>
+#include <DataTypes/TimeSeries/TimeSeriesHistogramsColumnsView.h>
+#include <Storages/StorageTimeSeries.h>
+#include <Storages/TimeSeries/TimeSeriesColumnNames.h>
+#include <Storages/TimeSeries/TimeSeriesSettings.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
-#include <base/sort.h>
+#include <Storages/TimeSeries/splitTimeSeriesType.h>
 #include <fmt/format.h>
 
 #include <algorithm>
@@ -21,7 +37,6 @@
 namespace ProfileEvents
 {
     extern const Event OTAPDroppedDeltaDataPoints;
-    extern const Event OTAPDroppedExemplars;
 }
 
 namespace DB
@@ -30,6 +45,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
+    extern const int ILLEGAL_COLUMN;
     extern const int ILLEGAL_TIME_SERIES_TAGS;
     extern const int INCORRECT_DATA;
 }
@@ -40,6 +56,7 @@ namespace
     constexpr Int8 PROMETHEUS_EXP_SCHEMA_MIN = -4;
     constexpr Int8 PROMETHEUS_EXP_SCHEMA_MAX = 8;
     constexpr Int8 PROMETHEUS_NHCB_SCHEMA = -53;
+    constexpr size_t MAX_DENSE_CSR_BUCKETS = 1U << 20;
 
     bool isPrometheusIdentifierStart(char c)
     {
@@ -163,13 +180,18 @@ namespace
         return fmt::format("{}", val);
     }
 
-    /// Downscales OTel exponential histogram bucket array by merging `2^shift` adjacent buckets.
+    struct HistogramPair
+    {
+        Int32 index = 0;
+        Int64 count = 0;
+    };
+
     void appendExpHistogramSide(
         Int32 otel_offset,
         const OTAPListPrimitiveView<UInt64> & counts_list,
         size_t row,
         Int32 scale_shift,
-        VectorWithMemoryTracking<TimeSeriesHistogramBucketPair> & out_pairs,
+        VectorWithMemoryTracking<HistogramPair> & out_pairs,
         Int64 & running_bucket_total)
     {
         auto [begin, end] = counts_list.rangeAt(row);
@@ -188,7 +210,7 @@ namespace
                 const Int64 prom_index = static_cast<Int64>(otel_offset) + static_cast<Int64>(i - begin) + 1;
                 if (prom_index < std::numeric_limits<Int32>::min() || prom_index > std::numeric_limits<Int32>::max())
                     throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP exponential histogram bucket index overflows Int32");
-                out_pairs.push_back(TimeSeriesHistogramBucketPair{.index = static_cast<Int32>(prom_index), .count_int = cnt, .count_float = 0});
+                out_pairs.push_back(HistogramPair{.index = static_cast<Int32>(prom_index), .count = cnt});
                 if (__builtin_add_overflow(running_bucket_total, cnt, &running_bucket_total))
                     throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP exponential histogram total count overflows Int64");
             }
@@ -211,18 +233,123 @@ namespace
 
             if (!out_pairs.empty() && out_pairs.back().index == static_cast<Int32>(prom_index))
             {
-                if (__builtin_add_overflow(out_pairs.back().count_int, cnt, &out_pairs.back().count_int))
+                if (__builtin_add_overflow(out_pairs.back().count, cnt, &out_pairs.back().count))
                     throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP downscaled histogram bucket overflows Int64");
             }
             else
             {
-                out_pairs.push_back(TimeSeriesHistogramBucketPair{.index = static_cast<Int32>(prom_index), .count_int = cnt, .count_float = 0});
+                out_pairs.push_back(HistogramPair{.index = static_cast<Int32>(prom_index), .count = cnt});
             }
 
             if (__builtin_add_overflow(running_bucket_total, cnt, &running_bucket_total))
-                throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP exponential histogram total count overflows Int64");
+                throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP downscaled histogram total count overflows Int64");
         }
     }
+
+    struct HistogramColumnBuilder
+    {
+        MutableColumnPtr timestamps;
+        TimeSeriesHistogramsColumnsMutableView::Columns payload;
+        TimeSeriesHistogramsColumnsMutableView view;
+        ColumnInt32::Container & pos_int_idx;
+        ColumnInt64::Container & pos_int_cnt;
+        ColumnArray::Offsets & pos_int_off;
+        ColumnInt32::Container & neg_int_idx;
+        ColumnInt64::Container & neg_int_cnt;
+        ColumnArray::Offsets & neg_int_off;
+        ColumnArray::Offsets & pos_flt_off;
+        ColumnArray::Offsets & neg_flt_off;
+        ColumnFloat64::Container & custom_vals;
+        ColumnArray::Offsets & custom_off;
+        ColumnArray::ColumnOffsets::MutablePtr outer_offsets;
+        size_t num_histograms = 0;
+
+        explicit HistogramColumnBuilder(const DataTypePtr & timestamp_type, size_t reserve_rows)
+            : timestamps(timestamp_type->createColumn())
+            , payload(TimeSeriesHistogramsColumnsMutableView::createPayloadColumns())
+            , view(*timestamps, payload)
+            , pos_int_idx(assert_cast<ColumnInt32 &>(assert_cast<ColumnTuple &>(view.positive_int.getData()).getColumn(TimeSeriesHistogramsColumns::getPairIndexPosition())).getData())
+            , pos_int_cnt(assert_cast<ColumnInt64 &>(assert_cast<ColumnTuple &>(view.positive_int.getData()).getColumn(TimeSeriesHistogramsColumns::getPairCountPosition())).getData())
+            , pos_int_off(view.positive_int.getOffsets())
+            , neg_int_idx(assert_cast<ColumnInt32 &>(assert_cast<ColumnTuple &>(view.negative_int.getData()).getColumn(TimeSeriesHistogramsColumns::getPairIndexPosition())).getData())
+            , neg_int_cnt(assert_cast<ColumnInt64 &>(assert_cast<ColumnTuple &>(view.negative_int.getData()).getColumn(TimeSeriesHistogramsColumns::getPairCountPosition())).getData())
+            , neg_int_off(view.negative_int.getOffsets())
+            , pos_flt_off(view.positive_float.getOffsets())
+            , neg_flt_off(view.negative_float.getOffsets())
+            , custom_vals(assert_cast<ColumnFloat64 &>(view.custom_values.getData()).getData())
+            , custom_off(view.custom_values.getOffsets())
+            , outer_offsets(ColumnArray::ColumnOffsets::create())
+        {
+            outer_offsets->reserve(reserve_rows);
+        }
+
+        void appendEmptyRow()
+        {
+            outer_offsets->insert(num_histograms);
+        }
+
+        void appendHistogram(
+            Int64 scaled_ts,
+            bool is_dt64,
+            Int8 schema,
+            Float64 zero_threshold,
+            Float64 sum,
+            Int64 count_int,
+            Int64 zero_count_int,
+            std::span<const HistogramPair> pos_pairs,
+            std::span<const HistogramPair> neg_pairs,
+            std::span<const Float64> custom_bounds)
+        {
+            if (is_dt64)
+                assert_cast<ColumnDecimal<DateTime64> &>(*timestamps).insertValue(DateTime64(scaled_ts));
+            else
+                assert_cast<ColumnUInt32 &>(*timestamps).insertValue(static_cast<UInt32>(std::clamp<Int64>(scaled_ts, 0, std::numeric_limits<UInt32>::max())));
+
+            view.is_float.insertValue(0);
+            view.counter_reset_hint.insertValue(static_cast<Int8>(TimeSeriesHistogramCounterResetHint::Unknown));
+            view.schema.insertValue(schema);
+            view.zero_threshold.insertValue(zero_threshold);
+            view.sum.insertValue(sum);
+            view.count_int.insertValue(count_int);
+            view.zero_count_int.insertValue(zero_count_int);
+            view.count_float.insertValue(0.0);
+            view.zero_count_float.insertValue(0.0);
+
+            for (const auto & p : pos_pairs)
+            {
+                pos_int_idx.push_back(p.index);
+                pos_int_cnt.push_back(p.count);
+            }
+            pos_int_off.push_back(pos_int_idx.size());
+
+            for (const auto & p : neg_pairs)
+            {
+                neg_int_idx.push_back(p.index);
+                neg_int_cnt.push_back(p.count);
+            }
+            neg_int_off.push_back(neg_int_idx.size());
+
+            pos_flt_off.push_back(pos_flt_off.empty() ? 0 : pos_flt_off.back());
+            neg_flt_off.push_back(neg_flt_off.empty() ? 0 : neg_flt_off.back());
+
+            for (Float64 b : custom_bounds)
+                custom_vals.push_back(b);
+            custom_off.push_back(custom_vals.size());
+
+            ++num_histograms;
+            outer_offsets->insert(num_histograms);
+        }
+
+        ColumnPtr finish()
+        {
+            MutableColumns tuple_cols;
+            tuple_cols.reserve(1 + payload.size());
+            tuple_cols.push_back(std::move(timestamps));
+            for (auto & col : payload)
+                tuple_cols.push_back(std::move(col));
+            return ColumnArray::create(ColumnTuple::create(std::move(tuple_cols)), std::move(outer_offsets));
+        }
+    };
 }
 
 OTelToTimeSeriesConfig OTelToTimeSeriesConfig::fromConfiguration(
@@ -280,13 +407,14 @@ OTelToTimeSeriesTranslator::OTelToTimeSeriesTranslator(OTelToTimeSeriesConfig co
 String OTelToTimeSeriesTranslator::formatMetricName(
     std::string_view raw_name, OTAPMetricType metric_type, std::string_view unit, bool is_monotonic) const
 {
-    const bool use_underscore_escape = config.translation_strategy == OTelTranslationStrategy::UnderscoreEscapingWithSuffixes
-        || config.translation_strategy == OTelTranslationStrategy::UnderscoreEscapingWithoutSuffixes;
-    const bool append_suffixes = config.translation_strategy == OTelTranslationStrategy::UnderscoreEscapingWithSuffixes
-        || config.translation_strategy == OTelTranslationStrategy::NoUTF8EscapingWithSuffixes;
+    if (config.translation_strategy == OTelTranslationStrategy::NoTranslation)
+        return String(raw_name);
 
-    String name = use_underscore_escape ? escapeUnderscoresMetric(raw_name) : String(raw_name);
-    if (!append_suffixes)
+    String name = (config.translation_strategy == OTelTranslationStrategy::NoUTF8EscapingWithSuffixes)
+        ? String(raw_name)
+        : escapeUnderscoresMetric(raw_name);
+
+    if (config.translation_strategy == OTelTranslationStrategy::UnderscoreEscapingWithoutSuffixes)
         return name;
 
     const std::string_view unit_suffix = mapUnitSuffix(unit);
@@ -298,21 +426,17 @@ String OTelToTimeSeriesTranslator::formatMetricName(
     }
 
     if (metric_type == OTAPMetricType::Sum && is_monotonic && !name.ends_with("_total"))
-    {
-        if (!name.empty() && name.back() != '_')
-            name.push_back('_');
-        name.append("total");
-    }
+        name.append("_total");
 
     return name;
 }
 
 String OTelToTimeSeriesTranslator::formatLabelName(std::string_view raw_name) const
 {
-    if (config.translation_strategy == OTelTranslationStrategy::UnderscoreEscapingWithSuffixes
-        || config.translation_strategy == OTelTranslationStrategy::UnderscoreEscapingWithoutSuffixes)
-        return escapeUnderscoresLabel(raw_name);
-    return String(raw_name);
+    if (config.translation_strategy == OTelTranslationStrategy::NoTranslation
+        || config.translation_strategy == OTelTranslationStrategy::NoUTF8EscapingWithSuffixes)
+        return String(raw_name);
+    return escapeUnderscoresLabel(raw_name);
 }
 
 String OTelToTimeSeriesTranslator::formatAttributeValue(const OTAPAttributesTableView & attrs, size_t row)
@@ -358,91 +482,173 @@ Int64 OTelToTimeSeriesTranslator::scaleNanosecondsToTimestamp(Int64 time_unix_na
     return res;
 }
 
-void OTelToTimeSeriesTranslator::refreshDictCache(
-    DictCache & cache, const OTAPStringColumnView & col, bool is_label_key) const
+void OTelToTimeSeriesTranslator::refreshKeyDictCache(const OTAPStringColumnView & col)
 {
     if (!col.isDictionary())
         return;
-    if (cache.generation != col.dict_generation)
+    if (key_dict_cache.generation != col.dict_generation)
     {
-        cache.entries.clear();
-        cache.generation = col.dict_generation;
+        key_dict_cache.escaped.clear();
+        key_dict_cache.generation = col.dict_generation;
     }
-    if (cache.entries.size() >= col.dict_size)
+    if (key_dict_cache.escaped.size() >= col.dict_size)
         return;
 
-    const size_t old_size = cache.entries.size();
-    cache.entries.resize(col.dict_size);
+    const size_t old_size = key_dict_cache.escaped.size();
+    key_dict_cache.escaped.resize(col.dict_size);
     for (size_t i = old_size; i < col.dict_size; ++i)
-    {
-        const std::string_view raw = col.dictEntry(static_cast<UInt32>(i));
-        auto & entry = cache.entries[i];
-        entry.raw_hash = hashTimeSeriesTagString(raw);
-        if (is_label_key)
-        {
-            entry.escaped = formatLabelName(raw);
-            entry.escaped_hash = hashTimeSeriesTagString(entry.escaped);
-        }
-        else
-        {
-            entry.escaped_hash = entry.raw_hash;
-        }
-    }
+        key_dict_cache.escaped[i] = formatLabelName(col.dictEntry(static_cast<UInt32>(i)));
 }
 
-TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
-    const OTAPColumnarMetricsBatch & batch,
-    TimeSeriesSampleAccumulator & accumulator)
+OTelToTimeSeriesTranslator::AttrCSR OTelToTimeSeriesTranslator::buildAttrCSR(const OTAPAttributesTableView & attrs)
 {
-    TimeSeriesAccumulatedBatch out;
-    if (batch.dropped_exemplars)
-        ProfileEvents::increment(ProfileEvents::OTAPDroppedExemplars, batch.dropped_exemplars);
+    AttrCSR csr;
+    csr_rows.clear();
+    csr_offsets.clear();
+    if (attrs.empty())
+        return csr;
 
+    refreshKeyDictCache(attrs.keys);
+
+    UInt32 max_pid = 0;
+    for (size_t r = 0; r < attrs.num_rows; ++r)
+        max_pid = std::max(max_pid, attrs.parent_ids[r]);
+
+    const size_t dense_cap = std::min<size_t>(MAX_DENSE_CSR_BUCKETS, attrs.num_rows * 4 + 1024);
+    if (static_cast<size_t>(max_pid) < dense_cap)
+    {
+        const size_t num_buckets = static_cast<size_t>(max_pid) + 1;
+        csr.uses_sparse_map = false;
+        csr.dense_limit = num_buckets;
+
+        csr_counts.assign(num_buckets, UInt32{0});
+        for (size_t r = 0; r < attrs.num_rows; ++r)
+            ++csr_counts[attrs.parent_ids[r]];
+
+        csr_offsets.resize(num_buckets + 1);
+        UInt32 sum = 0;
+        for (size_t b = 0; b < num_buckets; ++b)
+        {
+            csr_offsets[b] = sum;
+            sum += csr_counts[b];
+            csr_counts[b] = csr_offsets[b];
+        }
+        csr_offsets[num_buckets] = sum;
+
+        csr_rows.resize(attrs.num_rows);
+        for (size_t r = 0; r < attrs.num_rows; ++r)
+            csr_rows[csr_counts[attrs.parent_ids[r]]++] = static_cast<UInt32>(r);
+        return csr;
+    }
+
+    csr.uses_sparse_map = true;
+    sparse_id_remap.clear();
+    csr_counts.clear();
+    for (size_t r = 0; r < attrs.num_rows; ++r)
+    {
+        const UInt32 pid = attrs.parent_ids[r];
+        auto [it, inserted] = sparse_id_remap.try_emplace(pid, static_cast<UInt32>(csr_counts.size()));
+        if (inserted)
+            csr_counts.push_back(1);
+        else
+            ++csr_counts[it->second];
+    }
+
+    const size_t num_buckets = csr_counts.size();
+    csr_offsets.resize(num_buckets + 1);
+    UInt32 sum = 0;
+    for (size_t b = 0; b < num_buckets; ++b)
+    {
+        csr_offsets[b] = sum;
+        sum += csr_counts[b];
+        csr_counts[b] = csr_offsets[b];
+    }
+    csr_offsets[num_buckets] = sum;
+
+    csr_rows.resize(attrs.num_rows);
+    for (size_t r = 0; r < attrs.num_rows; ++r)
+    {
+        const UInt32 slot = sparse_id_remap[attrs.parent_ids[r]];
+        csr_rows[csr_counts[slot]++] = static_cast<UInt32>(r);
+    }
+    return csr;
+}
+
+std::pair<UInt32, UInt32> OTelToTimeSeriesTranslator::lookupAttrRange(const AttrCSR & csr, UInt32 parent_id) const
+{
+    if (csr_offsets.empty())
+        return {0, 0};
+    if (!csr.uses_sparse_map)
+    {
+        if (parent_id >= csr.dense_limit)
+            return {0, 0};
+        return {csr_offsets[parent_id], csr_offsets[parent_id + 1]};
+    }
+    auto it = sparse_id_remap.find(parent_id);
+    if (it == sparse_id_remap.end())
+        return {0, 0};
+    return {csr_offsets[it->second], csr_offsets[it->second + 1]};
+}
+
+Block OTelToTimeSeriesTranslator::translateToBlock(
+    const OTAPColumnarMetricsBatch & batch,
+    const StorageTimeSeries & storage,
+    const StorageInMemoryMetadata & metadata)
+{
     if (batch.metrics.empty())
-        return out;
+        return {};
 
-    const UInt32 ts_scale = accumulator.getTimestampScale();
-    const bool store_histograms = accumulator.hasHistogramsColumn();
+    const UInt64 version = storage.getVersion();
+    const auto * samples_column_name = TimeSeriesColumnNames::getOuterSamples(version);
+    const bool store_histograms = storage.getStorageSettings()->hasHistogramsInSamples();
+
+    const auto metric_name_type = metadata.columns.get(TimeSeriesColumnNames::MetricName).type;
+    const auto tags_type = typeid_cast<boost::intrusive_ptr<const DataTypeMap>>(metadata.columns.get(TimeSeriesColumnNames::Tags).type);
+    if (!tags_type)
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have a Map type", TimeSeriesColumnNames::Tags);
+
+    const auto samples_type = typeid_cast<boost::intrusive_ptr<const DataTypeArray>>(metadata.columns.get(samples_column_name).type);
+    if (!samples_type)
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Column `{}` must have an Array type", samples_column_name);
+
+    auto [timestamp_type, value_type] = splitTimeSeriesType(samples_type);
+    const bool is_dt64 = isDateTime64(timestamp_type);
+    const UInt32 ts_scale = is_dt64 ? tryGetDecimalScale(*timestamp_type).value_or(3) : 0;
 
     struct OwnedTag
     {
         String key;
         String value;
-        UInt128 pair_hash = 0;
     };
 
     struct PrebuiltResource
     {
         VectorWithMemoryTracking<OwnedTag> promoted_tags;
         VectorWithMemoryTracking<OwnedTag> target_info_tags;
-        UInt64 promoted_hash = 0;
         bool has_target_info = false;
     };
 
     UnorderedMapWithMemoryTracking<UInt16, PrebuiltResource> resources_by_id;
+    if (!batch.resource_attrs.empty())
     {
-        UnorderedMapWithMemoryTracking<UInt16, VectorWithMemoryTracking<std::pair<String, String>>> raw_res_attrs;
+        UnorderedMapWithMemoryTracking<UInt16, VectorWithMemoryTracking<size_t>> res_rows;
         for (size_t r = 0; r < batch.resource_attrs.num_rows; ++r)
-        {
-            const UInt16 pid = static_cast<UInt16>(batch.resource_attrs.parent_ids[r]);
-            const std::string_view raw_k = batch.resource_attrs.keys.stringAt(r);
-            if (raw_k.empty())
-                continue;
-            String val = formatAttributeValue(batch.resource_attrs, r);
-            if (val.empty())
-                continue;
-            raw_res_attrs[pid].emplace_back(String(raw_k), std::move(val));
-        }
+            res_rows[static_cast<UInt16>(batch.resource_attrs.parent_ids[r])].push_back(r);
 
-        for (const auto & [res_id, attrs] : raw_res_attrs)
+        for (const auto & [res_id, rows] : res_rows)
         {
-            auto & res = resources_by_id[res_id];
+            PrebuiltResource & res = resources_by_id[res_id];
             String service_name;
             String service_namespace;
             String service_instance_id;
 
-            for (const auto & [raw_k, val] : attrs)
+            for (size_t r : rows)
             {
+                const std::string_view raw_k = batch.resource_attrs.keys.stringAt(r);
+                const String val = formatAttributeValue(batch.resource_attrs, r);
+                if (raw_k.empty() || val.empty())
+                    continue;
+
                 if (raw_k == "service.name")
                     service_name = val;
                 else if (raw_k == "service.namespace")
@@ -453,14 +659,14 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
                 String escaped_k = formatLabelName(raw_k);
                 if (escaped_k.empty())
                     continue;
-                const UInt128 ph = combineTimeSeriesSipHash128(hashTimeSeriesTagString(escaped_k), hashTimeSeriesTagString(val));
-                res.target_info_tags.push_back(OwnedTag{escaped_k, val, ph});
+                res.target_info_tags.push_back(OwnedTag{escaped_k, val});
 
-                const bool ignored = config.ignore_resource_attributes.contains(raw_k);
+                const String raw_k_str(raw_k);
+                const bool ignored = config.ignore_resource_attributes.contains(raw_k_str);
                 const bool promoted = !ignored
-                    && (config.promote_all_resource_attributes || config.promote_resource_attributes.contains(raw_k));
+                    && (config.promote_all_resource_attributes || config.promote_resource_attributes.contains(raw_k_str));
                 if (promoted)
-                    res.promoted_tags.push_back(OwnedTag{std::move(escaped_k), val, ph});
+                    res.promoted_tags.push_back(OwnedTag{std::move(escaped_k), val});
             }
 
             if (config.keep_identifying_resource_attributes)
@@ -475,28 +681,22 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
 
                 if (!job.empty())
                 {
-                    const UInt128 ph = combineTimeSeriesSipHash128(hashTimeSeriesTagString("job"), hashTimeSeriesTagString(job));
-                    res.promoted_tags.push_back(OwnedTag{"job", job, ph});
-                    res.target_info_tags.push_back(OwnedTag{"job", std::move(job), ph});
+                    res.promoted_tags.push_back(OwnedTag{"job", job});
+                    res.target_info_tags.push_back(OwnedTag{"job", std::move(job)});
                 }
                 if (!service_instance_id.empty())
                 {
-                    const UInt128 ph = combineTimeSeriesSipHash128(hashTimeSeriesTagString("instance"), hashTimeSeriesTagString(service_instance_id));
-                    res.promoted_tags.push_back(OwnedTag{"instance", service_instance_id, ph});
-                    res.target_info_tags.push_back(OwnedTag{"instance", std::move(service_instance_id), ph});
+                    res.promoted_tags.push_back(OwnedTag{"instance", service_instance_id});
+                    res.target_info_tags.push_back(OwnedTag{"instance", std::move(service_instance_id)});
                 }
             }
 
-            SipHash h;
-            for (const auto & t : res.promoted_tags)
-                h.update(t.pair_hash);
-            res.promoted_hash = h.get64();
             res.has_target_info = config.emit_target_info && !res.target_info_tags.empty();
         }
     }
 
     UnorderedMapWithMemoryTracking<UInt16, VectorWithMemoryTracking<OwnedTag>> scopes_by_id;
-    if (config.promote_scope_metadata)
+    if (config.promote_scope_metadata && !batch.scope_attrs.empty())
     {
         for (size_t r = 0; r < batch.scope_attrs.num_rows; ++r)
         {
@@ -505,47 +705,49 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             String val = formatAttributeValue(batch.scope_attrs, r);
             if (escaped_k.empty() || val.empty())
                 continue;
-            const UInt128 ph = combineTimeSeriesSipHash128(hashTimeSeriesTagString(escaped_k), hashTimeSeriesTagString(val));
-            scopes_by_id[pid].push_back(OwnedTag{std::move(escaped_k), std::move(val), ph});
+            scopes_by_id[pid].push_back(OwnedTag{std::move(escaped_k), std::move(val)});
         }
     }
+
+    struct MetricFamilyRow
+    {
+        String metric_family;
+        String type;
+        String unit;
+        String help;
+    };
+    VectorWithMemoryTracking<MetricFamilyRow> new_metric_families;
 
     struct MetricInfo
     {
         OTAPMetricType type = OTAPMetricType::Empty;
-        OTAPAggregationTemporality temporality = OTAPAggregationTemporality::Cumulative;
+        OTAPAggregationTemporality temporality = OTAPAggregationTemporality::Unspecified;
         bool is_monotonic = false;
         String base_name;
-        UInt16 resource_id = 0;
         bool has_resource = false;
-        UInt16 scope_id = 0;
-        bool has_scope = false;
+        UInt16 resource_id = 0;
         VectorWithMemoryTracking<OwnedTag> scope_meta_tags;
-        UInt64 scope_hash = 0;
     };
 
     UnorderedMapWithMemoryTracking<UInt16, MetricInfo> metrics_by_id;
     metrics_by_id.reserve(batch.metrics.num_rows);
-    UnorderedSetWithMemoryTracking<String> emitted_families;
-    UnorderedSetWithMemoryTracking<UInt16> emitted_target_info_resources;
 
     for (size_t r = 0; r < batch.metrics.num_rows; ++r)
     {
         const UInt16 metric_id = batch.metrics.ids[r];
         const auto mtype = static_cast<OTAPMetricType>(batch.metrics.metric_types.valueAt(r));
-        const bool monotonic = !batch.metrics.is_monotonic.empty() && batch.metrics.is_monotonic.valueAt(r);
         const auto temp = batch.metrics.aggregation_temporalities.empty()
             ? OTAPAggregationTemporality::Cumulative
             : static_cast<OTAPAggregationTemporality>(batch.metrics.aggregation_temporalities.valueAt(r));
-
+        const bool monotonic = !batch.metrics.is_monotonic.empty() && batch.metrics.is_monotonic.valueAt(r);
         const std::string_view raw_name = batch.metrics.names.stringAt(r);
-        const std::string_view unit = batch.metrics.units.stringAt(r);
-        const std::string_view desc = batch.metrics.descriptions.stringAt(r);
-        String formatted = formatMetricName(raw_name, mtype, unit, monotonic);
+        const std::string_view unit = batch.metrics.units.empty() ? std::string_view{} : batch.metrics.units.stringAt(r);
+        const std::string_view desc = batch.metrics.descriptions.empty() ? std::string_view{} : batch.metrics.descriptions.stringAt(r);
 
-        if (!formatted.empty() && emitted_families.insert(formatted).second)
+        String formatted = formatMetricName(raw_name, mtype, unit, monotonic);
+        if ((!unit.empty() || !desc.empty()) && !formatted.empty() && emitted_metric_families.insert(formatted).second)
         {
-            out.metric_families.push_back(TimeSeriesMetricFamilyEntry{
+            new_metric_families.push_back(MetricFamilyRow{
                 .metric_family = formatted,
                 .type = String(otelMetricTypeToPrometheusType(mtype, monotonic)),
                 .unit = String(unit),
@@ -563,65 +765,75 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             info.has_resource = true;
             info.resource_id = batch.metrics.resource_ids[r];
         }
-        if (r < batch.metrics.has_scope_id.size() && batch.metrics.has_scope_id[r])
-        {
-            info.has_scope = true;
-            info.scope_id = batch.metrics.scope_ids[r];
-        }
         if (config.promote_scope_metadata)
         {
-            auto add_scope_meta = [&](std::string_view k, std::string_view v)
+            auto add_scope = [&](std::string_view k, std::string_view v)
             {
-                if (v.empty())
-                    return;
-                const UInt128 ph = combineTimeSeriesSipHash128(hashTimeSeriesTagString(k), hashTimeSeriesTagString(v));
-                info.scope_meta_tags.push_back(OwnedTag{String(k), String(v), ph});
+                if (!v.empty())
+                    info.scope_meta_tags.push_back(OwnedTag{String(k), String(v)});
             };
-            add_scope_meta("otel_scope_name", batch.metrics.scope_names.stringAt(r));
-            add_scope_meta("otel_scope_version", batch.metrics.scope_versions.stringAt(r));
-            add_scope_meta("otel_scope_schema_url", batch.metrics.schema_urls.stringAt(r));
-            if (info.has_scope)
+            add_scope("otel_scope_name", batch.metrics.scope_names.stringAt(r));
+            add_scope("otel_scope_version", batch.metrics.scope_versions.stringAt(r));
+            add_scope("otel_scope_schema_url", batch.metrics.schema_urls.stringAt(r));
+            if (r < batch.metrics.has_scope_id.size() && batch.metrics.has_scope_id[r])
             {
-                if (auto it = scopes_by_id.find(info.scope_id); it != scopes_by_id.end())
+                if (auto it = scopes_by_id.find(batch.metrics.scope_ids[r]); it != scopes_by_id.end())
                 {
                     for (const auto & st : it->second)
                         info.scope_meta_tags.push_back(st);
                 }
             }
-            SipHash sh;
-            for (const auto & st : info.scope_meta_tags)
-                sh.update(st.pair_hash);
-            info.scope_hash = sh.get64();
         }
         metrics_by_id.emplace(metric_id, std::move(info));
     }
 
-    auto index_dp_attrs = [&](const OTAPAttributesTableView & attrs)
-    {
-        UnorderedMapWithMemoryTracking<UInt32, VectorWithMemoryTracking<size_t>> rows_by_parent;
-        if (attrs.empty())
-            return rows_by_parent;
-        refreshDictCache(key_dict_cache, attrs.keys, /* is_label_key = */ true);
-        refreshDictCache(value_dict_cache, attrs.str_values, /* is_label_key = */ false);
-        for (size_t r = 0; r < attrs.num_rows; ++r)
-            rows_by_parent[attrs.parent_ids[r]].push_back(r);
-        return rows_by_parent;
-    };
+    const size_t est_series_rows = batch.number_dps.num_rows
+        + batch.exp_histogram_dps.num_rows
+        + batch.histogram_dps.num_rows
+        + batch.summary_dps.num_rows * 4
+        + resources_by_id.size();
 
-    const UInt128 name_key_hash = hashTimeSeriesTagString(TimeSeriesTagNames::MetricName);
+    auto col_metric_name = metric_name_type->createColumn();
+    col_metric_name->reserve(est_series_rows + new_metric_families.size());
 
-    auto resolve_series_and_maybe_record_tags = [&](
+    auto col_tags_keys = tags_type->getKeyType()->createColumn();
+    auto col_tags_vals = tags_type->getValueType()->createColumn();
+    auto col_tags_offsets = ColumnArray::ColumnOffsets::create();
+    col_tags_offsets->reserve(est_series_rows + new_metric_families.size());
+    const size_t est_attrs = batch.number_dp_attrs.num_rows + batch.histogram_dp_attrs.num_rows
+        + batch.exp_histogram_dp_attrs.num_rows + batch.summary_dp_attrs.num_rows;
+    col_tags_keys->reserve(est_attrs + est_series_rows * 2);
+    col_tags_vals->reserve(est_attrs + est_series_rows * 2);
+
+    auto col_ts = timestamp_type->createColumn();
+    auto col_val = value_type->createColumn();
+    auto col_samples_offsets = ColumnArray::ColumnOffsets::create();
+    col_ts->reserve(est_series_rows);
+    col_val->reserve(est_series_rows);
+    col_samples_offsets->reserve(est_series_rows + new_metric_families.size());
+
+    auto * dt64_ts_col = typeid_cast<ColumnDecimal<DateTime64> *>(col_ts.get());
+    auto * u32_ts_col = typeid_cast<ColumnUInt32 *>(col_ts.get());
+    auto * f64_val_col = typeid_cast<ColumnFloat64 *>(col_val.get());
+
+    const bool can_have_histograms = store_histograms
+        && (!batch.exp_histogram_dps.empty()
+            || (!batch.histogram_dps.empty() && config.explicit_histogram_mode == OTelExplicitHistogramMode::NativeCustomBuckets));
+    std::optional<HistogramColumnBuilder> hist_builder;
+    if (can_have_histograms)
+        hist_builder.emplace(timestamp_type, est_series_rows + new_metric_families.size());
+
+    size_t num_series_rows = 0;
+
+    DequeWithMemoryTracking<String> temp_strings;
+    VectorWithMemoryTracking<std::pair<std::string_view, std::string_view>> scratch_tags;
+
+    auto write_tags_for_row = [&](
         const MetricInfo & metric,
-        std::string_view series_metric_name,
         const OTAPAttributesTableView & dp_attrs,
-        const VectorWithMemoryTracking<size_t> * dp_attr_rows,
-        std::optional<std::pair<std::string_view, String>> extra_tag,
-        Int64 scaled_ts) -> TimeSeriesSeriesID
+        std::pair<UInt32, UInt32> attr_range,
+        std::optional<std::pair<std::string_view, std::string_view>> extra_tag)
     {
-        if (series_metric_name.empty())
-            throw Exception(ErrorCodes::ILLEGAL_TIME_SERIES_TAGS, "OTAP metric name must not be empty");
-
-        const UInt64 metric_hash = sipHash64(series_metric_name.data(), series_metric_name.size());
         const PrebuiltResource * res_ptr = nullptr;
         if (metric.has_resource)
         {
@@ -629,177 +841,161 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
                 res_ptr = &it->second;
         }
 
-        const bool dp_uses_dict = dp_attrs.keys.isDictionary() && dp_attrs.str_values.isDictionary();
-        SipHash dp_sig_hash;
-        bool all_dp_dict_str = dp_uses_dict;
-        if (dp_attr_rows)
+        const bool has_promoted = (res_ptr && !res_ptr->promoted_tags.empty()) || !metric.scope_meta_tags.empty();
+        if (!has_promoted && !extra_tag)
         {
-            for (size_t r : *dp_attr_rows)
+            const bool key_is_dict = dp_attrs.keys.isDictionary();
+            const bool val_is_dict = dp_attrs.str_values.isDictionary();
+            for (UInt32 idx = attr_range.first; idx < attr_range.second; ++idx)
             {
-                const auto atype = static_cast<OTAPAttributeValueType>(dp_attrs.types.valueAt(r));
-                if (atype != OTAPAttributeValueType::Str || !dp_uses_dict)
-                {
-                    all_dp_dict_str = false;
-                    break;
-                }
-                dp_sig_hash.update(dp_attrs.keys.dictIndexAt(r));
-                dp_sig_hash.update(dp_attrs.str_values.dictIndexAt(r));
-            }
-        }
-        if (extra_tag)
-        {
-            dp_sig_hash.update(extra_tag->first.data(), extra_tag->first.size());
-            dp_sig_hash.update(extra_tag->second.data(), extra_tag->second.size());
-        }
-
-        const UInt64 combined_dict_gen = dp_attrs.keys.dict_generation ^ (dp_attrs.str_values.dict_generation * 31ULL);
-        const StreamSeriesMemoKey memo_key{
-            .metric_name_hash = metric_hash,
-            .resource_hash = res_ptr ? res_ptr->promoted_hash : 0,
-            .scope_hash = metric.scope_hash,
-            .dp_attr_hash = dp_sig_hash.get64(),
-        };
-
-        if (all_dp_dict_str)
-        {
-            if (auto it = series_id_memo.find(memo_key); it != series_id_memo.end() && it->second.dict_generation == combined_dict_gen)
-            {
-                if (accumulator.isSeriesTagWrittenOrPending(it->second.id, scaled_ts))
-                    return it->second.id;
-            }
-        }
-
-        DequeWithMemoryTracking<String> temp_strings;
-        VectorWithMemoryTracking<ResolvedTag> resolved;
-        const size_t est = 2 + (res_ptr ? res_ptr->promoted_tags.size() : 0)
-            + metric.scope_meta_tags.size() + (dp_attr_rows ? dp_attr_rows->size() : 0);
-        resolved.reserve(est);
-
-        resolved.push_back(ResolvedTag{
-            .key = TimeSeriesTagNames::MetricName,
-            .value = series_metric_name,
-            .pair_hash = combineTimeSeriesSipHash128(name_key_hash, hashTimeSeriesTagString(series_metric_name)),
-        });
-
-        if (res_ptr)
-        {
-            for (const auto & t : res_ptr->promoted_tags)
-                resolved.push_back(ResolvedTag{t.key, t.value, t.pair_hash});
-        }
-        for (const auto & t : metric.scope_meta_tags)
-            resolved.push_back(ResolvedTag{t.key, t.value, t.pair_hash});
-
-        if (dp_attr_rows)
-        {
-            for (size_t r : *dp_attr_rows)
-            {
+                const size_t r = csr_rows[idx];
                 std::string_view key_sv;
-                UInt128 key_hash = 0;
-                if (dp_attrs.keys.isDictionary())
+                String escaped_key_buf;
+                if (key_is_dict)
                 {
                     const UInt32 kidx = dp_attrs.keys.dictIndexAt(r);
-                    if (kidx >= key_dict_cache.entries.size())
+                    if (kidx >= key_dict_cache.escaped.size())
                         continue;
-                    key_sv = key_dict_cache.entries[kidx].escaped;
-                    key_hash = key_dict_cache.entries[kidx].escaped_hash;
+                    key_sv = key_dict_cache.escaped[kidx];
                 }
                 else
                 {
-                    temp_strings.push_back(formatLabelName(dp_attrs.keys.stringAt(r)));
-                    key_sv = temp_strings.back();
-                    key_hash = hashTimeSeriesTagString(key_sv);
+                    escaped_key_buf = formatLabelName(dp_attrs.keys.stringAt(r));
+                    key_sv = escaped_key_buf;
                 }
                 if (key_sv.empty())
                     continue;
 
                 std::string_view val_sv;
-                UInt128 val_hash = 0;
+                String formatted_val_buf;
                 const auto atype = static_cast<OTAPAttributeValueType>(dp_attrs.types.valueAt(r));
-                if (atype == OTAPAttributeValueType::Str && dp_attrs.str_values.isDictionary())
+                if (atype == OTAPAttributeValueType::Str)
                 {
-                    const UInt32 vidx = dp_attrs.str_values.dictIndexAt(r);
-                    if (vidx >= value_dict_cache.entries.size())
-                        continue;
-                    val_sv = dp_attrs.str_values.dictEntry(vidx);
-                    val_hash = value_dict_cache.entries[vidx].raw_hash;
-                }
-                else if (atype == OTAPAttributeValueType::Str)
-                {
-                    val_sv = dp_attrs.str_values.stringAt(r);
-                    val_hash = hashTimeSeriesTagString(val_sv);
+                    val_sv = val_is_dict
+                        ? dp_attrs.str_values.dictEntry(dp_attrs.str_values.dictIndexAt(r))
+                        : dp_attrs.str_values.stringAt(r);
                 }
                 else
                 {
-                    temp_strings.push_back(formatAttributeValue(dp_attrs, r));
-                    val_sv = temp_strings.back();
-                    val_hash = hashTimeSeriesTagString(val_sv);
+                    formatted_val_buf = formatAttributeValue(dp_attrs, r);
+                    val_sv = formatted_val_buf;
                 }
                 if (val_sv.empty())
                     continue;
 
-                resolved.push_back(ResolvedTag{key_sv, val_sv, combineTimeSeriesSipHash128(key_hash, val_hash)});
+                col_tags_keys->insertData(key_sv.data(), key_sv.size());
+                col_tags_vals->insertData(val_sv.data(), val_sv.size());
             }
+            col_tags_offsets->insert(col_tags_keys->size());
+            return;
         }
 
-        if (extra_tag && !extra_tag->second.empty())
+        temp_strings.clear();
+        scratch_tags.clear();
+        if (res_ptr)
         {
-            const UInt128 ph = combineTimeSeriesSipHash128(
-                hashTimeSeriesTagString(extra_tag->first), hashTimeSeriesTagString(extra_tag->second));
-            resolved.push_back(ResolvedTag{extra_tag->first, extra_tag->second, ph});
+            for (const auto & t : res_ptr->promoted_tags)
+                scratch_tags.emplace_back(t.key, t.value);
         }
+        for (const auto & t : metric.scope_meta_tags)
+            scratch_tags.emplace_back(t.key, t.value);
 
-        std::sort(resolved.begin(), resolved.end(), [](const ResolvedTag & a, const ResolvedTag & b)
+        const bool key_is_dict = dp_attrs.keys.isDictionary();
+        const bool val_is_dict = dp_attrs.str_values.isDictionary();
+        for (UInt32 idx = attr_range.first; idx < attr_range.second; ++idx)
         {
-            if (a.key != b.key)
-                return a.key < b.key;
-            return a.value < b.value;
-        });
-
-        size_t unique_count = 0;
-        for (size_t i = 0; i < resolved.size(); ++i)
-        {
-            if (unique_count > 0 && resolved[i].key == resolved[unique_count - 1].key)
+            const size_t r = csr_rows[idx];
+            std::string_view key_sv;
+            if (key_is_dict)
             {
-                /// Data-point attributes override promoted resource attributes on collision (last write wins).
-                resolved[unique_count - 1] = resolved[i];
-                continue;
+                const UInt32 kidx = dp_attrs.keys.dictIndexAt(r);
+                if (kidx >= key_dict_cache.escaped.size())
+                    continue;
+                key_sv = key_dict_cache.escaped[kidx];
             }
-            resolved[unique_count++] = resolved[i];
+            else
+            {
+                temp_strings.push_back(formatLabelName(dp_attrs.keys.stringAt(r)));
+                key_sv = temp_strings.back();
+            }
+            if (key_sv.empty())
+                continue;
+
+            std::string_view val_sv;
+            const auto atype = static_cast<OTAPAttributeValueType>(dp_attrs.types.valueAt(r));
+            if (atype == OTAPAttributeValueType::Str)
+            {
+                val_sv = val_is_dict
+                    ? dp_attrs.str_values.dictEntry(dp_attrs.str_values.dictIndexAt(r))
+                    : dp_attrs.str_values.stringAt(r);
+            }
+            else
+            {
+                temp_strings.push_back(formatAttributeValue(dp_attrs, r));
+                val_sv = temp_strings.back();
+            }
+            if (val_sv.empty())
+                continue;
+
+            scratch_tags.emplace_back(key_sv, val_sv);
         }
-        resolved.resize(unique_count);
+        if (extra_tag && !extra_tag->second.empty())
+            scratch_tags.emplace_back(extra_tag->first, extra_tag->second);
 
-        VectorWithMemoryTracking<UInt128> pair_hashes;
-        pair_hashes.reserve(resolved.size());
-        for (const auto & t : resolved)
-            pair_hashes.push_back(t.pair_hash);
-
-        const TimeSeriesSeriesID series_id{
-            .metric_name_hash = metric_hash,
-            .tags_hash = UUID{hashSortedTimeSeriesTagPairHashes(pair_hashes)},
-        };
-
-        if (all_dp_dict_str)
+        /// Deduplicate colliding keys with last-write-wins (data-point attrs override promoted resource attrs).
+        for (size_t i = 0; i < scratch_tags.size(); ++i)
         {
-            if (series_id_memo.size() >= MAX_STREAM_MEMO_ENTRIES)
-                series_id_memo.clear();
-            series_id_memo[memo_key] = MemoizedSeries{series_id, combined_dict_gen};
+            bool overwritten = false;
+            for (size_t j = i + 1; j < scratch_tags.size(); ++j)
+            {
+                if (scratch_tags[j].first == scratch_tags[i].first)
+                {
+                    overwritten = true;
+                    break;
+                }
+            }
+            if (!overwritten)
+            {
+                col_tags_keys->insertData(scratch_tags[i].first.data(), scratch_tags[i].first.size());
+                col_tags_vals->insertData(scratch_tags[i].second.data(), scratch_tags[i].second.size());
+            }
         }
-
-        if (!accumulator.isSeriesTagWrittenOrPending(series_id, scaled_ts))
-        {
-            TimeSeriesTagRowEntry tag_row;
-            tag_row.id = series_id;
-            tag_row.tags_bucket = accumulator.computeTagsBucket(scaled_ts);
-            tag_row.metric_name = String(series_metric_name);
-            tag_row.sorted_tags.reserve(resolved.size());
-            for (const auto & t : resolved)
-                tag_row.sorted_tags.emplace_back(String(t.key), String(t.value));
-            out.tag_rows.push_back(std::move(tag_row));
-        }
-
-        return series_id;
+        col_tags_offsets->insert(col_tags_keys->size());
     };
 
+    auto push_float_row = [&](
+        const MetricInfo & metric,
+        std::string_view metric_name,
+        const OTAPAttributesTableView & dp_attrs,
+        std::pair<UInt32, UInt32> attr_range,
+        std::optional<std::pair<std::string_view, std::string_view>> extra_tag,
+        Int64 scaled_ts,
+        Float64 val)
+    {
+        if (metric_name.empty())
+            throw Exception(ErrorCodes::ILLEGAL_TIME_SERIES_TAGS, "OTAP metric name must not be empty");
+        col_metric_name->insertData(metric_name.data(), metric_name.size());
+        write_tags_for_row(metric, dp_attrs, attr_range, extra_tag);
+
+        if (dt64_ts_col)
+            dt64_ts_col->insertValue(DateTime64(scaled_ts));
+        else if (u32_ts_col)
+            u32_ts_col->insertValue(static_cast<UInt32>(std::clamp<Int64>(scaled_ts, 0, std::numeric_limits<UInt32>::max())));
+        else
+            col_ts->insert(scaled_ts);
+
+        if (f64_val_col)
+            f64_val_col->insertValue(val);
+        else
+            col_val->insert(val);
+
+        col_samples_offsets->insert(col_ts->size());
+        if (hist_builder)
+            hist_builder->appendEmptyRow();
+        ++num_series_rows;
+    };
+
+    UnorderedSetWithMemoryTracking<UInt16> emitted_target_info_resources;
     auto maybe_emit_target_info = [&](const MetricInfo & metric, Int64 scaled_ts)
     {
         if (!metric.has_resource || !emitted_target_info_resources.insert(metric.resource_id).second)
@@ -809,48 +1005,43 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             return;
 
         static constexpr std::string_view TARGET_INFO = "target_info";
-        VectorWithMemoryTracking<ResolvedTag> tags;
-        tags.reserve(it->second.target_info_tags.size() + 1);
-        tags.push_back(ResolvedTag{
-            TimeSeriesTagNames::MetricName,
-            TARGET_INFO,
-            combineTimeSeriesSipHash128(name_key_hash, hashTimeSeriesTagString(TARGET_INFO)),
-        });
-        for (const auto & t : it->second.target_info_tags)
-            tags.push_back(ResolvedTag{t.key, t.value, t.pair_hash});
-
-        std::sort(tags.begin(), tags.end(), [](const ResolvedTag & a, const ResolvedTag & b) { return a.key < b.key; });
-        size_t uniq = 0;
-        for (size_t i = 0; i < tags.size(); ++i)
+        col_metric_name->insertData(TARGET_INFO.data(), TARGET_INFO.size());
+        const auto & ttags = it->second.target_info_tags;
+        for (size_t i = 0; i < ttags.size(); ++i)
         {
-            if (uniq > 0 && tags[i].key == tags[uniq - 1].key)
-                tags[uniq - 1] = tags[i];
-            else
-                tags[uniq++] = tags[i];
+            bool overwritten = false;
+            for (size_t j = i + 1; j < ttags.size(); ++j)
+            {
+                if (ttags[j].key == ttags[i].key)
+                {
+                    overwritten = true;
+                    break;
+                }
+            }
+            if (!overwritten)
+            {
+                col_tags_keys->insertData(ttags[i].key.data(), ttags[i].key.size());
+                col_tags_vals->insertData(ttags[i].value.data(), ttags[i].value.size());
+            }
         }
-        tags.resize(uniq);
+        col_tags_offsets->insert(col_tags_keys->size());
 
-        VectorWithMemoryTracking<UInt128> pair_hashes;
-        pair_hashes.reserve(tags.size());
-        for (const auto & t : tags)
-            pair_hashes.push_back(t.pair_hash);
+        if (dt64_ts_col)
+            dt64_ts_col->insertValue(DateTime64(scaled_ts));
+        else if (u32_ts_col)
+            u32_ts_col->insertValue(static_cast<UInt32>(std::clamp<Int64>(scaled_ts, 0, std::numeric_limits<UInt32>::max())));
+        else
+            col_ts->insert(scaled_ts);
 
-        const TimeSeriesSeriesID sid{
-            .metric_name_hash = sipHash64(TARGET_INFO.data(), TARGET_INFO.size()),
-            .tags_hash = UUID{hashSortedTimeSeriesTagPairHashes(pair_hashes)},
-        };
-        if (!accumulator.isSeriesTagWrittenOrPending(sid, scaled_ts))
-        {
-            TimeSeriesTagRowEntry row;
-            row.id = sid;
-            row.tags_bucket = accumulator.computeTagsBucket(scaled_ts);
-            row.metric_name = String(TARGET_INFO);
-            row.sorted_tags.reserve(tags.size());
-            for (const auto & t : tags)
-                row.sorted_tags.emplace_back(String(t.key), String(t.value));
-            out.tag_rows.push_back(std::move(row));
-        }
-        out.float_samples.push_back(TimeSeriesFloatSampleEntry{sid, scaled_ts, 1.0});
+        if (f64_val_col)
+            f64_val_col->insertValue(1.0);
+        else
+            col_val->insert(1.0);
+
+        col_samples_offsets->insert(col_ts->size());
+        if (hist_builder)
+            hist_builder->appendEmptyRow();
+        ++num_series_rows;
     };
 
     auto check_temporality = [&](const MetricInfo & metric) -> bool
@@ -870,8 +1061,7 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
     /// 1. Number data points (Gauge & Sum).
     if (!batch.number_dps.empty())
     {
-        auto dp_attrs_map = index_dp_attrs(batch.number_dp_attrs);
-        out.float_samples.reserve(out.float_samples.size() + batch.number_dps.num_rows);
+        const auto csr = buildAttrCSR(batch.number_dp_attrs);
         for (size_t r = 0; r < batch.number_dps.num_rows; ++r)
         {
             auto mit = metrics_by_id.find(batch.number_dps.parent_ids[r]);
@@ -881,12 +1071,9 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             const Int64 ts = scaleNanosecondsToTimestamp(batch.number_dps.time_unix_nano.valueAt(r), ts_scale);
             maybe_emit_target_info(mit->second, ts);
 
-            const VectorWithMemoryTracking<size_t> * attr_rows = nullptr;
-            if (r < batch.number_dps.has_id.size() && batch.number_dps.has_id[r])
-            {
-                if (auto ait = dp_attrs_map.find(batch.number_dps.ids[r]); ait != dp_attrs_map.end())
-                    attr_rows = &ait->second;
-            }
+            const auto attr_range = (r < batch.number_dps.has_id.size() && batch.number_dps.has_id[r])
+                ? lookupAttrRange(csr, batch.number_dps.ids[r])
+                : std::pair<UInt32, UInt32>{0, 0};
 
             const UInt32 flags = batch.number_dps.flags.empty() ? 0U : batch.number_dps.flags.valueAt(r);
             Float64 val = 0.0;
@@ -897,17 +1084,17 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             else if (!batch.number_dps.int_values.isNull(r))
                 val = static_cast<Float64>(batch.number_dps.int_values.valueAt(r));
 
-            const TimeSeriesSeriesID sid = resolve_series_and_maybe_record_tags(
-                mit->second, mit->second.base_name, batch.number_dp_attrs, attr_rows, std::nullopt, ts);
-            out.float_samples.push_back(TimeSeriesFloatSampleEntry{sid, ts, val});
+            push_float_row(mit->second, mit->second.base_name, batch.number_dp_attrs, attr_range, std::nullopt, ts, val);
         }
     }
 
     /// 2. Exponential histogram data points (native histograms on TimeSeries v12+).
-    if (!batch.exp_histogram_dps.empty() && store_histograms)
+    if (!batch.exp_histogram_dps.empty() && hist_builder)
     {
-        auto dp_attrs_map = index_dp_attrs(batch.exp_histogram_dp_attrs);
-        out.histogram_samples.reserve(out.histogram_samples.size() + batch.exp_histogram_dps.num_rows);
+        const auto csr = buildAttrCSR(batch.exp_histogram_dp_attrs);
+        VectorWithMemoryTracking<HistogramPair> pos_pairs;
+        VectorWithMemoryTracking<HistogramPair> neg_pairs;
+
         for (size_t r = 0; r < batch.exp_histogram_dps.num_rows; ++r)
         {
             auto mit = metrics_by_id.find(batch.exp_histogram_dps.parent_ids[r]);
@@ -917,12 +1104,9 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             const Int64 ts = scaleNanosecondsToTimestamp(batch.exp_histogram_dps.time_unix_nano.valueAt(r), ts_scale);
             maybe_emit_target_info(mit->second, ts);
 
-            const VectorWithMemoryTracking<size_t> * attr_rows = nullptr;
-            if (r < batch.exp_histogram_dps.has_id.size() && batch.exp_histogram_dps.has_id[r])
-            {
-                if (auto ait = dp_attrs_map.find(batch.exp_histogram_dps.ids[r]); ait != dp_attrs_map.end())
-                    attr_rows = &ait->second;
-            }
+            const auto attr_range = (r < batch.exp_histogram_dps.has_id.size() && batch.exp_histogram_dps.has_id[r])
+                ? lookupAttrRange(csr, batch.exp_histogram_dps.ids[r])
+                : std::pair<UInt32, UInt32>{0, 0};
 
             const Int32 raw_scale = batch.exp_histogram_dps.scales.valueAt(r);
             if (raw_scale < PROMETHEUS_EXP_SCHEMA_MIN)
@@ -937,42 +1121,38 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
                 || total_cnt_u64 > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
                 throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP exponential histogram count overflows Int64");
 
-            TimeSeriesHistogramSampleData h;
-            h.timestamp = ts;
-            h.is_float = false;
-            h.counter_reset_hint = TimeSeriesHistogramCounterResetHint::Unknown;
-            h.schema = schema;
-            h.zero_threshold = batch.exp_histogram_dps.zero_thresholds.isNull(r) ? 0.0 : batch.exp_histogram_dps.zero_thresholds.valueAt(r);
-            h.sum = batch.exp_histogram_dps.sums.isNull(r) ? 0.0 : batch.exp_histogram_dps.sums.valueAt(r);
-            h.zero_count_int = static_cast<Int64>(zero_cnt_u64);
-
-            Int64 running_total = h.zero_count_int;
+            const Int64 zero_cnt = static_cast<Int64>(zero_cnt_u64);
+            Int64 running_total = zero_cnt;
+            pos_pairs.clear();
+            neg_pairs.clear();
             appendExpHistogramSide(
                 batch.exp_histogram_dps.positive_offsets.valueAt(r),
                 batch.exp_histogram_dps.positive_bucket_counts,
-                r,
-                scale_shift,
-                h.positive,
-                running_total);
+                r, scale_shift, pos_pairs, running_total);
             appendExpHistogramSide(
                 batch.exp_histogram_dps.negative_offsets.valueAt(r),
                 batch.exp_histogram_dps.negative_bucket_counts,
-                r,
-                scale_shift,
-                h.negative,
-                running_total);
-            h.count_int = total_cnt_u64 ? static_cast<Int64>(total_cnt_u64) : running_total;
+                r, scale_shift, neg_pairs, running_total);
 
-            const TimeSeriesSeriesID sid = resolve_series_and_maybe_record_tags(
-                mit->second, mit->second.base_name, batch.exp_histogram_dp_attrs, attr_rows, std::nullopt, ts);
-            out.histogram_samples.push_back(TimeSeriesHistogramSampleEntry{sid, std::move(h)});
+            const Int64 count_int = total_cnt_u64 ? static_cast<Int64>(total_cnt_u64) : running_total;
+            const Float64 zero_threshold = batch.exp_histogram_dps.zero_thresholds.isNull(r) ? 0.0 : batch.exp_histogram_dps.zero_thresholds.valueAt(r);
+            const Float64 sum = batch.exp_histogram_dps.sums.isNull(r) ? 0.0 : batch.exp_histogram_dps.sums.valueAt(r);
+
+            col_metric_name->insertData(mit->second.base_name.data(), mit->second.base_name.size());
+            write_tags_for_row(mit->second, batch.exp_histogram_dp_attrs, attr_range, std::nullopt);
+            col_samples_offsets->insert(col_ts->size());
+            hist_builder->appendHistogram(ts, is_dt64, schema, zero_threshold, sum, count_int, zero_cnt, pos_pairs, neg_pairs, {});
+            ++num_series_rows;
         }
     }
 
     /// 3. Explicit-bucket histogram data points (NHCB schema=-53 or classic _bucket/_sum/_count).
     if (!batch.histogram_dps.empty())
     {
-        auto dp_attrs_map = index_dp_attrs(batch.histogram_dp_attrs);
+        const auto csr = buildAttrCSR(batch.histogram_dp_attrs);
+        VectorWithMemoryTracking<HistogramPair> nhcb_pairs;
+        VectorWithMemoryTracking<Float64> custom_bounds;
+
         for (size_t r = 0; r < batch.histogram_dps.num_rows; ++r)
         {
             auto mit = metrics_by_id.find(batch.histogram_dps.parent_ids[r]);
@@ -982,78 +1162,63 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             const Int64 ts = scaleNanosecondsToTimestamp(batch.histogram_dps.time_unix_nano.valueAt(r), ts_scale);
             maybe_emit_target_info(mit->second, ts);
 
-            const VectorWithMemoryTracking<size_t> * attr_rows = nullptr;
-            if (r < batch.histogram_dps.has_id.size() && batch.histogram_dps.has_id[r])
-            {
-                if (auto ait = dp_attrs_map.find(batch.histogram_dps.ids[r]); ait != dp_attrs_map.end())
-                    attr_rows = &ait->second;
-            }
+            const auto attr_range = (r < batch.histogram_dps.has_id.size() && batch.histogram_dps.has_id[r])
+                ? lookupAttrRange(csr, batch.histogram_dps.ids[r])
+                : std::pair<UInt32, UInt32>{0, 0};
 
             auto [b_begin, b_end] = batch.histogram_dps.explicit_bounds.rangeAt(r);
             auto [c_begin, c_end] = batch.histogram_dps.bucket_counts.rangeAt(r);
             const size_t num_bounds = b_end - b_begin;
             const size_t num_counts = c_end - c_begin;
 
-            if (config.explicit_histogram_mode == OTelExplicitHistogramMode::NativeCustomBuckets && store_histograms && num_counts > 0)
+            if (hist_builder && config.explicit_histogram_mode == OTelExplicitHistogramMode::NativeCustomBuckets)
             {
-                TimeSeriesHistogramSampleData h;
-                h.timestamp = ts;
-                h.is_float = false;
-                h.counter_reset_hint = TimeSeriesHistogramCounterResetHint::Unknown;
-                h.schema = PROMETHEUS_NHCB_SCHEMA;
-                h.zero_threshold = 0.0;
-                h.zero_count_int = 0;
-                h.sum = batch.histogram_dps.sums.isNull(r) ? 0.0 : batch.histogram_dps.sums.valueAt(r);
+                const UInt64 total_cnt_u64 = batch.histogram_dps.counts.valueAt(r);
+                if (total_cnt_u64 > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+                    throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP explicit histogram count overflows Int64");
 
-                h.custom_values.reserve(num_bounds);
+                custom_bounds.clear();
+                custom_bounds.reserve(num_bounds);
                 for (size_t i = b_begin; i < b_end; ++i)
-                    h.custom_values.push_back(batch.histogram_dps.explicit_bounds.valueAtIndex(i));
+                    custom_bounds.push_back(batch.histogram_dps.explicit_bounds.valueAtIndex(i));
 
-                h.positive.reserve(num_counts);
-                Int64 total = 0;
+                nhcb_pairs.clear();
+                nhcb_pairs.reserve(num_counts);
+                Int64 running_total = 0;
                 for (size_t i = 0; i < num_counts; ++i)
                 {
                     const UInt64 raw = batch.histogram_dps.bucket_counts.valueAtIndex(c_begin + i);
                     if (raw > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP histogram bucket count overflows Int64");
+                        throw Exception(ErrorCodes::INCORRECT_DATA, "OTAP explicit histogram bucket count overflows Int64");
                     const Int64 cnt = static_cast<Int64>(raw);
-                    h.positive.push_back(TimeSeriesHistogramBucketPair{.index = static_cast<Int32>(i), .count_int = cnt, .count_float = 0});
-                    total += cnt;
+                    nhcb_pairs.push_back(HistogramPair{.index = static_cast<Int32>(i), .count = cnt});
+                    running_total += cnt;
                 }
-                const UInt64 declared_count = batch.histogram_dps.counts.valueAt(r);
-                h.count_int = declared_count ? static_cast<Int64>(declared_count) : total;
 
-                const TimeSeriesSeriesID sid = resolve_series_and_maybe_record_tags(
-                    mit->second, mit->second.base_name, batch.histogram_dp_attrs, attr_rows, std::nullopt, ts);
-                out.histogram_samples.push_back(TimeSeriesHistogramSampleEntry{sid, std::move(h)});
+                const Int64 count_int = total_cnt_u64 ? static_cast<Int64>(total_cnt_u64) : running_total;
+                const Float64 sum = batch.histogram_dps.sums.isNull(r) ? 0.0 : batch.histogram_dps.sums.valueAt(r);
+
+                col_metric_name->insertData(mit->second.base_name.data(), mit->second.base_name.size());
+                write_tags_for_row(mit->second, batch.histogram_dp_attrs, attr_range, std::nullopt);
+                col_samples_offsets->insert(col_ts->size());
+                hist_builder->appendHistogram(ts, is_dt64, PROMETHEUS_NHCB_SCHEMA, 0.0, sum, count_int, 0, nhcb_pairs, {}, custom_bounds);
+                ++num_series_rows;
             }
             else
             {
-                const String bucket_metric = mit->second.base_name + "_bucket";
-                const String sum_metric = mit->second.base_name + "_sum";
-                const String count_metric = mit->second.base_name + "_count";
-
+                const String bucket_name = mit->second.base_name + "_bucket";
                 UInt64 cumulative = 0;
                 for (size_t i = 0; i < num_counts; ++i)
                 {
                     cumulative += batch.histogram_dps.bucket_counts.valueAtIndex(c_begin + i);
-                    String le_val = (i < num_bounds)
+                    const String le_val = i < num_bounds
                         ? formatFloatTag(batch.histogram_dps.explicit_bounds.valueAtIndex(b_begin + i))
-                        : "+Inf";
-                    const TimeSeriesSeriesID bsid = resolve_series_and_maybe_record_tags(
-                        mit->second, bucket_metric, batch.histogram_dp_attrs, attr_rows, std::pair{std::string_view{"le"}, std::move(le_val)}, ts);
-                    out.float_samples.push_back(TimeSeriesFloatSampleEntry{bsid, ts, static_cast<Float64>(cumulative)});
+                        : String("+Inf");
+                    push_float_row(mit->second, bucket_name, batch.histogram_dp_attrs, attr_range, std::pair<std::string_view, std::string_view>{"le", le_val}, ts, static_cast<Float64>(cumulative));
                 }
-
                 if (!batch.histogram_dps.sums.isNull(r))
-                {
-                    const TimeSeriesSeriesID ssid = resolve_series_and_maybe_record_tags(
-                        mit->second, sum_metric, batch.histogram_dp_attrs, attr_rows, std::nullopt, ts);
-                    out.float_samples.push_back(TimeSeriesFloatSampleEntry{ssid, ts, batch.histogram_dps.sums.valueAt(r)});
-                }
-                const TimeSeriesSeriesID csid = resolve_series_and_maybe_record_tags(
-                    mit->second, count_metric, batch.histogram_dp_attrs, attr_rows, std::nullopt, ts);
-                out.float_samples.push_back(TimeSeriesFloatSampleEntry{csid, ts, static_cast<Float64>(batch.histogram_dps.counts.valueAt(r))});
+                    push_float_row(mit->second, mit->second.base_name + "_sum", batch.histogram_dp_attrs, attr_range, std::nullopt, ts, batch.histogram_dps.sums.valueAt(r));
+                push_float_row(mit->second, mit->second.base_name + "_count", batch.histogram_dp_attrs, attr_range, std::nullopt, ts, static_cast<Float64>(batch.histogram_dps.counts.valueAt(r)));
             }
         }
     }
@@ -1061,7 +1226,7 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
     /// 4. Summary data points.
     if (!batch.summary_dps.empty())
     {
-        auto dp_attrs_map = index_dp_attrs(batch.summary_dp_attrs);
+        const auto csr = buildAttrCSR(batch.summary_dp_attrs);
         for (size_t r = 0; r < batch.summary_dps.num_rows; ++r)
         {
             auto mit = metrics_by_id.find(batch.summary_dps.parent_ids[r]);
@@ -1071,44 +1236,114 @@ TimeSeriesAccumulatedBatch OTelToTimeSeriesTranslator::translate(
             const Int64 ts = scaleNanosecondsToTimestamp(batch.summary_dps.time_unix_nano.valueAt(r), ts_scale);
             maybe_emit_target_info(mit->second, ts);
 
-            const VectorWithMemoryTracking<size_t> * attr_rows = nullptr;
-            if (r < batch.summary_dps.has_id.size() && batch.summary_dps.has_id[r])
-            {
-                if (auto ait = dp_attrs_map.find(batch.summary_dps.ids[r]); ait != dp_attrs_map.end())
-                    attr_rows = &ait->second;
-            }
+            const auto attr_range = (r < batch.summary_dps.has_id.size() && batch.summary_dps.has_id[r])
+                ? lookupAttrRange(csr, batch.summary_dps.ids[r])
+                : std::pair<UInt32, UInt32>{0, 0};
 
             if (!batch.summary_dps.sums.isNull(r))
-            {
-                const String sum_name = mit->second.base_name + "_sum";
-                const TimeSeriesSeriesID ssid = resolve_series_and_maybe_record_tags(
-                    mit->second, sum_name, batch.summary_dp_attrs, attr_rows, std::nullopt, ts);
-                out.float_samples.push_back(TimeSeriesFloatSampleEntry{ssid, ts, batch.summary_dps.sums.valueAt(r)});
-            }
-
-            const String count_name = mit->second.base_name + "_count";
-            const TimeSeriesSeriesID csid = resolve_series_and_maybe_record_tags(
-                mit->second, count_name, batch.summary_dp_attrs, attr_rows, std::nullopt, ts);
-            out.float_samples.push_back(TimeSeriesFloatSampleEntry{csid, ts, static_cast<Float64>(batch.summary_dps.counts.valueAt(r))});
+                push_float_row(mit->second, mit->second.base_name + "_sum", batch.summary_dp_attrs, attr_range, std::nullopt, ts, batch.summary_dps.sums.valueAt(r));
+            push_float_row(mit->second, mit->second.base_name + "_count", batch.summary_dp_attrs, attr_range, std::nullopt, ts, static_cast<Float64>(batch.summary_dps.counts.valueAt(r)));
 
             auto [q_begin, q_end] = batch.summary_dps.quantiles.rangeAt(r);
-            for (size_t i = q_begin; i < q_end; ++i)
+            for (size_t qi = q_begin; qi < q_end; ++qi)
             {
-                const Float64 q = batch.summary_dps.quantiles.quantiles[i];
-                const Float64 v = batch.summary_dps.quantiles.values[i];
-                const TimeSeriesSeriesID qsid = resolve_series_and_maybe_record_tags(
+                const String q_str = formatFloatTag(batch.summary_dps.quantiles.quantiles[qi]);
+                push_float_row(
                     mit->second,
                     mit->second.base_name,
                     batch.summary_dp_attrs,
-                    attr_rows,
-                    std::pair{std::string_view{"quantile"}, formatFloatTag(q)},
-                    ts);
-                out.float_samples.push_back(TimeSeriesFloatSampleEntry{qsid, ts, v});
+                    attr_range,
+                    std::pair<std::string_view, std::string_view>{"quantile", q_str},
+                    ts,
+                    batch.summary_dps.quantiles.values[qi]);
             }
         }
     }
 
-    return out;
+    const size_t num_metadata_rows = new_metric_families.size();
+    if (num_series_rows == 0 && num_metadata_rows == 0)
+        return {};
+
+    Block block;
+    if (num_series_rows > 0)
+    {
+        if (num_metadata_rows > 0)
+        {
+            col_metric_name->insertManyDefaults(num_metadata_rows);
+            for (size_t i = 0; i < num_metadata_rows; ++i)
+            {
+                col_tags_offsets->insert(col_tags_keys->size());
+                col_samples_offsets->insert(col_ts->size());
+                if (hist_builder)
+                    hist_builder->appendEmptyRow();
+            }
+        }
+
+        Columns tags_tuple_cols;
+        tags_tuple_cols.reserve(2);
+        tags_tuple_cols.push_back(std::move(col_tags_keys));
+        tags_tuple_cols.push_back(std::move(col_tags_vals));
+        auto tags_column = ColumnMap::create(
+            ColumnArray::create(ColumnTuple::create(std::move(tags_tuple_cols)), std::move(col_tags_offsets)));
+
+        Columns samples_tuple_cols;
+        samples_tuple_cols.reserve(2);
+        samples_tuple_cols.push_back(std::move(col_ts));
+        samples_tuple_cols.push_back(std::move(col_val));
+        auto samples_column = ColumnArray::create(
+            ColumnTuple::create(std::move(samples_tuple_cols)), std::move(col_samples_offsets));
+
+        block.insert(ColumnWithTypeAndName{std::move(col_metric_name), metric_name_type, TimeSeriesColumnNames::MetricName});
+        block.insert(ColumnWithTypeAndName{std::move(tags_column), tags_type, TimeSeriesColumnNames::Tags});
+        block.insert(ColumnWithTypeAndName{std::move(samples_column), samples_type, samples_column_name});
+
+        if (hist_builder && hist_builder->num_histograms > 0)
+        {
+            const auto histograms_type = TimeSeriesHistogramsColumns::makeHistogramsArrayType(timestamp_type);
+            block.insert(ColumnWithTypeAndName{hist_builder->finish(), histograms_type, TimeSeriesColumnNames::Histograms});
+        }
+    }
+
+    if (num_metadata_rows > 0)
+    {
+        const size_t total_rows = num_series_rows + num_metadata_rows;
+        const auto mf_type = metadata.columns.get(TimeSeriesColumnNames::MetricFamily).type;
+        const auto type_type = metadata.columns.get(TimeSeriesColumnNames::Type).type;
+        const auto unit_type = metadata.columns.get(TimeSeriesColumnNames::Unit).type;
+        const auto help_type = metadata.columns.get(TimeSeriesColumnNames::Help).type;
+
+        auto col_mf = mf_type->createColumn();
+        auto col_type = type_type->createColumn();
+        auto col_unit = unit_type->createColumn();
+        auto col_help = help_type->createColumn();
+        col_mf->reserve(total_rows);
+        col_type->reserve(total_rows);
+        col_unit->reserve(total_rows);
+        col_help->reserve(total_rows);
+
+        if (num_series_rows > 0)
+        {
+            col_mf->insertManyDefaults(num_series_rows);
+            col_type->insertManyDefaults(num_series_rows);
+            col_unit->insertManyDefaults(num_series_rows);
+            col_help->insertManyDefaults(num_series_rows);
+        }
+
+        for (const auto & mf : new_metric_families)
+        {
+            col_mf->insertData(mf.metric_family.data(), mf.metric_family.size());
+            col_type->insertData(mf.type.data(), mf.type.size());
+            col_unit->insertData(mf.unit.data(), mf.unit.size());
+            col_help->insertData(mf.help.data(), mf.help.size());
+        }
+
+        block.insert(ColumnWithTypeAndName{std::move(col_mf), mf_type, TimeSeriesColumnNames::MetricFamily});
+        block.insert(ColumnWithTypeAndName{std::move(col_type), type_type, TimeSeriesColumnNames::Type});
+        block.insert(ColumnWithTypeAndName{std::move(col_unit), unit_type, TimeSeriesColumnNames::Unit});
+        block.insert(ColumnWithTypeAndName{std::move(col_help), help_type, TimeSeriesColumnNames::Help});
+    }
+
+    return block;
 }
 
 }
